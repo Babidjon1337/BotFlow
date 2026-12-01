@@ -3646,6 +3646,10 @@ async def get_lead_detail_endpoint(bot_id: int, lead_id: int, request: Request):
         payments_data = []
         for p in payments:
             snap = dict(p.tariff_snapshot or {})
+            # Keep each subscription visible once in "Купленные тарифы";
+            # individual recurring charges remain in the payment ledger and totals.
+            if snap.get("is_recurring_renewal") is True:
+                continue
             p_grants = grants_by_payment.get(p.id, [])
             payment_type = snap.get("payment_type") or snap.get("paymentType") or "one_time"
             subscription = subscriptions_by_tariff.get(str(p.tariff_id))

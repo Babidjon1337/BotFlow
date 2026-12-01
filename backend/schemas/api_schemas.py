@@ -325,6 +325,10 @@ class LeadApiResponse(BaseModel):
                     amount_val = float(p.amount)
                     total_paid += amount_val
                     snap = dict(p.tariff_snapshot or {})
+                    # A recurring charge is another transaction for the same
+                    # subscription, not another tariff purchase in the lead card.
+                    if snap.get("is_recurring_renewal") is True:
+                        continue
                     purchased_tariffs.append(
                         {
                             "paymentId": str(p.id),
