@@ -404,6 +404,38 @@ async def universal_payment_webhook(
             raw_body=raw_body,
             raw_data=raw_data,
         )
+
+        if verified_payment.provider == "yookassa" and verified_payment.attempt_id:
+            if not verified_payment.subscription_id or verified_payment.amount is None:
+                raise PaymentWebhookError("YooKassa recurring payment is missing local identifiers")
+            from database.requests.subscription_rq import mark_payment_attempt_success
+
+            try:
+                _, _, renewal_payment = await mark_payment_attempt_success(
+                    verified_payment.attempt_id,
+                    provider_payment_id=verified_payment.payment_id,
+                    expected_subscription_id=verified_payment.subscription_id,
+                    expected_bot_id=bot_config.id,
+                    expected_amount=verified_payment.amount,
+                    expected_currency=verified_payment.currency,
+                )
+            except ValueError as exc:
+                raise PaymentWebhookError(str(exc)) from exc
+
+            # The recurring-payment row has no new content to deliver; its
+            # owner notice uses the normal durable notification outbox.
+            from services.payment_fulfillment import process_client_payment_fulfillment
+
+            await process_client_payment_fulfillment(
+                renewal_payment.id, getattr(request.app.state, "session", None)
+            )
+            logger.info(
+                "Продление YooKassa подтверждено и записано: attempt_id=%s, payment_id=%s",
+                verified_payment.attempt_id,
+                renewal_payment.id,
+            )
+            return JSONResponse({"status": "ok"})
+
         logger.info(
             "💰 Подтверждена оплата [%s] для бота %s, пользователь %s, платеж %s",
             verified_payment.provider.upper(),

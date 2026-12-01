@@ -5,7 +5,7 @@ import logging
 from typing import Optional, Union
 import uuid
 
-from database.models import BotConfig, ClientPayment, Lead, Subscription, async_session
+from database.models import Subscription
 from database.requests.bot_rq import get_bot_by_id
 from database.requests.chat_access_rq import (
     extend_chat_access_grants_for_payment,
@@ -18,7 +18,6 @@ from database.requests.subscription_rq import (
     mark_payment_attempt_failed,
     mark_payment_attempt_success,
 )
-from services.billing_notifications import notify_billing_user
 from services.payment_providers import get_payment_provider
 from services.security import crypto
 
@@ -100,7 +99,7 @@ async def execute_recurring_charge(
         return False, f"Исключение платежного провайдера: {exc}"
 
     if charge_result.success:
-        await mark_payment_attempt_success(
+        _, _, renewal_payment = await mark_payment_attempt_success(
             attempt.id,
             provider_payment_id=charge_result.provider_payment_id,
         )
@@ -132,24 +131,15 @@ async def execute_recurring_charge(
             except Exception as e:
                 logger.warning("Не удалось отправить сообщение клиенту о продлении: %s", e)
 
-        # Notify bot owner in BotFlow
-        if bot_config.owner and bot_config.owner.telegram_id:
-            try:
-                client_label = f"ID: {subscription.user_id}"
-                if subscription.lead and subscription.lead.username:
-                    client_label = f"@{subscription.lead.username}"
-                await notify_billing_user(
-                    bot_config.owner.telegram_id,
-                    (
-                        f"💰 <b>Автопродление подписки!</b>\n\n"
-                        f"Бот: <b>{bot_config.display_name}</b>\n"
-                        f"Тариф: <b>{tariff_title}</b>\n"
-                        f"Сумма: <b>{subscription.amount:,.0f} {subscription.currency}</b>\n"
-                        f"Клиент: {client_label}"
-                    ),
-                )
-            except Exception as e:
-                logger.warning("Не удалось уведомить владельца бота: %s", e)
+        # Renewal payments are written to the same payment ledger as first
+        # purchases. This makes them visible in the owner's audience and sales
+        # history, while the outbox retries owner notifications safely.
+        try:
+            from services.payment_fulfillment import process_client_payment_fulfillment
+
+            await process_client_payment_fulfillment(renewal_payment.id, None)
+        except Exception as e:
+            logger.warning("Не удалось обработать запись продления %s: %s", renewal_payment.id, e)
 
         logger.info("Успешное списание по подписке %s: %s %s", subscription.id, subscription.amount, subscription.currency)
         return True, "Платёж успешно выполнен"

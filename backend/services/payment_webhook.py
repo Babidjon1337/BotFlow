@@ -49,6 +49,8 @@ class VerifiedPayment:
     customer_email: str | None = None
     payment_method_id: str | None = None
     payment_method_saved: bool = False
+    subscription_id: uuid.UUID | None = None
+    attempt_id: uuid.UUID | None = None
 
 
 def _get_credentials(bot_config: Any) -> dict[str, Any]:
@@ -445,12 +447,10 @@ async def _verify_yookassa(
     try:
         verified_payment = response.json()
         metadata = verified_payment["metadata"]
-        telegram_id = int(metadata["telegram_id"])
-        client_payment_id = uuid.UUID(str(metadata["client_payment_id"]))
         amount = Decimal(str(verified_payment["amount"]["value"]))
         currency = str(verified_payment["amount"]["currency"])
     except (KeyError, TypeError, ValueError, json.JSONDecodeError) as exc:
-        raise PaymentWebhookError("YooKassa payment metadata is invalid") from exc
+        raise PaymentWebhookError("YooKassa payment data is invalid") from exc
 
     if (
         verified_payment.get("id") != payment_id
@@ -463,6 +463,31 @@ async def _verify_yookassa(
     if str(payment_bot_id) != str(bot_config.id):
         raise PaymentWebhookError("YooKassa payment belongs to another bot")
 
+    # Renewals are created by our scheduler and carry an attempt ID instead of
+    # a client_payment_id. Verify them against that local attempt in the route.
+    if metadata.get("subscription_id") and metadata.get("attempt_id"):
+        try:
+            telegram_id = int(metadata.get("telegram_id") or 0)
+            subscription_id = uuid.UUID(str(metadata["subscription_id"]))
+            attempt_id = uuid.UUID(str(metadata["attempt_id"]))
+        except (TypeError, ValueError) as exc:
+            raise PaymentWebhookError("YooKassa recurring metadata is invalid") from exc
+        return VerifiedPayment(
+            provider="yookassa",
+            payment_id=str(payment_id),
+            telegram_id=telegram_id,
+            amount=amount,
+            currency=currency,
+            subscription_id=subscription_id,
+            attempt_id=attempt_id,
+        )
+
+    try:
+        telegram_id = int(metadata["telegram_id"])
+        client_payment_id = uuid.UUID(str(metadata["client_payment_id"]))
+    except (KeyError, TypeError, ValueError) as exc:
+        raise PaymentWebhookError("YooKassa payment metadata is invalid") from exc
+
     # Извлекаем email покупателя для 54-ФЗ
     receipt_data = verified_payment.get("receipt")
     customer_data = receipt_data.get("customer") if isinstance(receipt_data, dict) else {}
@@ -472,12 +497,12 @@ async def _verify_yookassa(
     yk_email = str(raw_yk_email).strip().lower() if raw_yk_email and "@" in str(raw_yk_email) else None
 
     return VerifiedPayment(
-        "yookassa",
-        str(payment_id),
-        telegram_id,
-        client_payment_id,
-        amount,
-        currency,
+        provider="yookassa",
+        payment_id=str(payment_id),
+        telegram_id=telegram_id,
+        client_payment_id=client_payment_id,
+        amount=amount,
+        currency=currency,
         customer_email=yk_email,
         payment_method_id=(
             str(verified_payment.get("payment_method", {}).get("id"))

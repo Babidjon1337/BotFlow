@@ -183,39 +183,92 @@ async def create_payment_attempt(
 async def mark_payment_attempt_success(
     attempt_id: uuid.UUID,
     provider_payment_id: Optional[str] = None,
-) -> tuple[PaymentAttempt, Subscription]:
-    """Mark attempt succeeded and extend subscription next_charge_at."""
+    *,
+    expected_subscription_id: uuid.UUID | None = None,
+    expected_bot_id: int | None = None,
+    expected_amount: Decimal | None = None,
+    expected_currency: str | None = None,
+) -> tuple[PaymentAttempt, Subscription, ClientPayment]:
+    """Persist a successful renewal, its ledger row, and next billing date atomically."""
     now = datetime.now(timezone.utc)
     async with async_session() as session:
-        attempt = await session.get(PaymentAttempt, attempt_id)
+        attempt = await session.scalar(
+            select(PaymentAttempt)
+            .where(PaymentAttempt.id == attempt_id)
+            .with_for_update(of=PaymentAttempt)
+        )
         if not attempt:
             raise ValueError(f"PaymentAttempt {attempt_id} not found")
         sub = await session.get(Subscription, attempt.subscription_id)
         if not sub:
             raise ValueError(f"Subscription {attempt.subscription_id} not found")
 
+        if (
+            (expected_subscription_id is not None and sub.id != expected_subscription_id)
+            or (expected_bot_id is not None and sub.bot_id != expected_bot_id)
+            or (expected_amount is not None and attempt.amount != expected_amount)
+            or (expected_currency is not None and attempt.currency != expected_currency)
+            or attempt.provider != sub.provider
+        ):
+            raise ValueError("Verified recurring payment does not match the local attempt")
+
+        if attempt.provider_payment_id and provider_payment_id and attempt.provider_payment_id != provider_payment_id:
+            raise ValueError("Provider payment ID conflicts with the local attempt")
+
+        ledger_key = f"renewal-{attempt.id}"
+        ledger = await session.scalar(
+            select(ClientPayment).where(ClientPayment.idempotence_key == ledger_key)
+        )
+        if ledger is None:
+            ledger_snapshot = dict(sub.tariff_snapshot or {})
+            ledger_snapshot["is_recurring_renewal"] = True
+            ledger = ClientPayment(
+                bot_id=sub.bot_id,
+                lead_id=sub.lead_id,
+                tariff_id=str(sub.tariff_id or "subscription"),
+                tariff_snapshot=ledger_snapshot,
+                amount=attempt.amount,
+                currency=attempt.currency,
+                provider=attempt.provider,
+                provider_payment_id=provider_payment_id,
+                idempotence_key=ledger_key,
+                status="succeeded",
+                paid_at=now,
+                fulfillment_status="succeeded",
+                fulfilled_at=now,
+                owner_notification_status="pending",
+            )
+            session.add(ledger)
+            await session.flush()
+        elif ledger.provider_payment_id and provider_payment_id and ledger.provider_payment_id != provider_payment_id:
+            raise ValueError("Provider payment ID conflicts with the renewal ledger")
+
+        already_succeeded = attempt.status == "succeeded"
+
         attempt.status = "succeeded"
         attempt.paid_at = now
         if provider_payment_id:
             attempt.provider_payment_id = provider_payment_id
 
-        period = (
-            sub.tariff_snapshot.get("recurring_period")
-            or sub.tariff_snapshot.get("recurringPeriod")
-            or sub.tariff_snapshot.get("billing_period")
-            or sub.tariff_snapshot.get("billingPeriod")
-        )
-        delta = compute_recurring_period_delta(period)
-        sub.last_charge_at = now
-        sub.next_charge_at = now + delta
-        sub.retry_count = 0
-        sub.status = "active"
-        sub.last_error = None
+        if not already_succeeded:
+            period = (
+                sub.tariff_snapshot.get("recurring_period")
+                or sub.tariff_snapshot.get("recurringPeriod")
+                or sub.tariff_snapshot.get("billing_period")
+                or sub.tariff_snapshot.get("billingPeriod")
+            )
+            delta = compute_recurring_period_delta(period)
+            sub.last_charge_at = now
+            sub.next_charge_at = now + delta
+            sub.retry_count = 0
+            sub.status = "active"
+            sub.last_error = None
 
         await session.commit()
         await session.refresh(attempt)
         await session.refresh(sub)
-        return attempt, sub
+        await session.refresh(ledger)
+        return attempt, sub, ledger
 
 
 async def mark_payment_attempt_failed(
