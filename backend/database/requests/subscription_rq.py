@@ -222,6 +222,7 @@ async def mark_payment_attempt_success(
         if ledger is None:
             ledger_snapshot = dict(sub.tariff_snapshot or {})
             ledger_snapshot["is_recurring_renewal"] = True
+            payment_time = attempt.paid_at or now
             ledger = ClientPayment(
                 bot_id=sub.bot_id,
                 lead_id=sub.lead_id,
@@ -233,20 +234,23 @@ async def mark_payment_attempt_success(
                 provider_payment_id=provider_payment_id,
                 idempotence_key=ledger_key,
                 status="succeeded",
-                paid_at=now,
+                paid_at=payment_time,
+                created_at=payment_time,
                 fulfillment_status="succeeded",
-                fulfilled_at=now,
+                fulfilled_at=payment_time,
                 owner_notification_status="pending",
             )
             session.add(ledger)
             await session.flush()
         elif ledger.provider_payment_id and provider_payment_id and ledger.provider_payment_id != provider_payment_id:
             raise ValueError("Provider payment ID conflicts with the renewal ledger")
+        elif not ledger.provider_payment_id and provider_payment_id:
+            ledger.provider_payment_id = provider_payment_id
 
         already_succeeded = attempt.status == "succeeded"
 
         attempt.status = "succeeded"
-        attempt.paid_at = now
+        attempt.paid_at = attempt.paid_at or now
         if provider_payment_id:
             attempt.provider_payment_id = provider_payment_id
 

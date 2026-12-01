@@ -31,7 +31,7 @@ async def test_successful_recurring_attempt_creates_idempotent_payment_record(mo
         amount=Decimal("1.00"),
         currency="RUB",
         status="pending",
-        paid_at=None,
+        paid_at=datetime(2026, 12, 2, 1, 2, 31, tzinfo=timezone.utc),
     )
     subscription = SimpleNamespace(
         id=subscription_id,
@@ -98,6 +98,8 @@ async def test_successful_recurring_attempt_creates_idempotent_payment_record(mo
     assert payment.fulfillment_status == "succeeded"
     assert payment.idempotence_key == f"renewal-{attempt_id}"
     assert payment.provider_payment_id == "yk-payment-1"
+    assert payment.paid_at == attempt.paid_at
+    assert payment.created_at == attempt.paid_at
 
     # A duplicate webhook must not advance the subscription period twice.
     await mark_payment_attempt_success(
