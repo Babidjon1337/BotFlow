@@ -39,10 +39,16 @@ async def _notify_owner(payment, http_session) -> None:
     lead_name = payment.lead.first_name or payment.lead.username or str(payment.lead.telegram_id)
     username = f"@{payment.lead.username}" if payment.lead.username else "без username"
     tariff_name = payment.tariff_snapshot.get("name") or "Тариф"
+    is_renewal = payment.tariff_snapshot.get("is_recurring_renewal") is True
+    payment_heading = (
+        "🔁 <b>Автопродление подписки</b>"
+        if is_renewal
+        else "💰 <b>Новая оплата</b>"
+    )
     try:
         await bot.send_message(
             bot_config.owner.telegram_id,
-            "💰 <b>Новая оплата</b>\n\n"
+            f"{payment_heading}\n\n"
             f"Бот: <b>{escape(bot_config.display_name)}</b>\n"
             f"Тариф: <b>{escape(str(tariff_name))}</b>\n"
             f"Сумма: <b>{payment.amount:,.2f} {escape(payment.currency)}</b>\n"
