@@ -17,6 +17,7 @@ if str(BACKEND_DIR) not in sys.path:
 from database.models import ClientPayment, PaymentAttempt
 from database.requests.subscription_rq import mark_payment_attempt_success
 from services.payment_webhook import _verify_yookassa
+from services.payment_fulfillment import _notify_owner
 
 
 @pytest.mark.anyio
@@ -143,3 +144,30 @@ async def test_yookassa_recurring_webhook_accepts_attempt_metadata():
     assert payment.subscription_id == subscription_id
     assert payment.attempt_id == attempt_id
     assert payment.amount == Decimal("1.00")
+
+
+@pytest.mark.anyio
+async def test_owner_notification_closes_only_its_owned_telegram_session(monkeypatch):
+    session = SimpleNamespace(close=AsyncMock())
+    telegram_bot = SimpleNamespace(
+        session=session,
+        send_message=AsyncMock(),
+    )
+    monkeypatch.setattr("services.payment_fulfillment.MAIN_BOT_TOKEN", "test-token")
+    monkeypatch.setattr(
+        "services.payment_fulfillment.get_bot_by_id",
+        AsyncMock(return_value=SimpleNamespace(owner=SimpleNamespace(telegram_id=9), display_name="Demo")),
+    )
+    monkeypatch.setattr("services.payment_fulfillment.Bot", lambda **kwargs: telegram_bot)
+
+    payment = SimpleNamespace(
+        bot_id=34,
+        lead=SimpleNamespace(first_name="Lead", username="lead", telegram_id=123),
+        tariff_snapshot={"name": "Вип"},
+        amount=Decimal("1.00"),
+        currency="RUB",
+    )
+    await _notify_owner(payment, http_session=None)
+
+    telegram_bot.send_message.assert_awaited_once()
+    session.close.assert_awaited_once()

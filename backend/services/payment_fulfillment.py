@@ -30,6 +30,7 @@ async def _notify_owner(payment, http_session) -> None:
 
     # The buyer receives their access from the client bot. The owner receives
     # operational sales notifications from the single BotFlow service bot.
+    owns_session = http_session is None
     bot = Bot(
         token=MAIN_BOT_TOKEN,
         session=http_session,
@@ -38,14 +39,18 @@ async def _notify_owner(payment, http_session) -> None:
     lead_name = payment.lead.first_name or payment.lead.username or str(payment.lead.telegram_id)
     username = f"@{payment.lead.username}" if payment.lead.username else "без username"
     tariff_name = payment.tariff_snapshot.get("name") or "Тариф"
-    await bot.send_message(
-        bot_config.owner.telegram_id,
-        "💰 <b>Новая оплата</b>\n\n"
-        f"Бот: <b>{escape(bot_config.display_name)}</b>\n"
-        f"Тариф: <b>{escape(str(tariff_name))}</b>\n"
-        f"Сумма: <b>{payment.amount:,.2f} {escape(payment.currency)}</b>\n"
-        f"Клиент: {escape(str(lead_name))} ({escape(username)})",
-    )
+    try:
+        await bot.send_message(
+            bot_config.owner.telegram_id,
+            "💰 <b>Новая оплата</b>\n\n"
+            f"Бот: <b>{escape(bot_config.display_name)}</b>\n"
+            f"Тариф: <b>{escape(str(tariff_name))}</b>\n"
+            f"Сумма: <b>{payment.amount:,.2f} {escape(payment.currency)}</b>\n"
+            f"Клиент: {escape(str(lead_name))} ({escape(username)})",
+        )
+    finally:
+        if owns_session:
+            await bot.session.close()
 
 
 async def process_client_payment_fulfillment(
