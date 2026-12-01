@@ -42,8 +42,12 @@ from database.requests.bot_rq import (
 from services.bot_lifecycle import BotLifecycleService
 from database.models import Lead, ClientPayment
 from config import PROXY_URL, SAAS_BOT_BASE_PRICE_RUB, SECRET_KEY, TG_WEBHOOK_URL
-from database.requests.client_payment_rq import get_due_client_payment_delivery_ids
+from database.requests.client_payment_rq import (
+    get_due_client_payment_delivery_ids,
+    get_due_yookassa_payment_reconciliation_ids,
+)
 from services.payment_fulfillment import process_client_payment_fulfillment
+from services.payment_reconciliation import reconcile_yookassa_client_payment
 from services.broadcast import run_broadcast_sending
 from database.requests.broadcast_rq import (
     claim_queued_broadcast,
@@ -341,6 +345,33 @@ async def retry_client_payment_fulfillments_job():
             )
 
     await asyncio.gather(*[_process_one(pid) for pid in payment_ids])
+
+
+async def reconcile_pending_yookassa_payments_job():
+    """Recover succeeded YooKassa payments whose webhook did not reach us."""
+    payment_ids = await get_due_yookassa_payment_reconciliation_ids(limit=50)
+    if not payment_ids:
+        return
+    semaphore = asyncio.Semaphore(5)
+
+    async def _reconcile_one(payment_id):
+        async with semaphore:
+            try:
+                if await reconcile_yookassa_client_payment(
+                    payment_id, shared_scheduler_session
+                ):
+                    logger.info(
+                        "Платёж ЮKassa восстановлен по API: payment_id=%s",
+                        payment_id,
+                    )
+            except Exception as exc:
+                logger.warning(
+                    "Не удалось сверить платёж ЮKassa %s (%s)",
+                    payment_id,
+                    type(exc).__name__,
+                )
+
+    await asyncio.gather(*[_reconcile_one(pid) for pid in payment_ids])
 
 
 MAX_BROADCASTS_PER_TICK = 20
@@ -677,6 +708,15 @@ def start_scheduler():
         max_instances=1,
         coalesce=True,
         id="client-payment-fulfillment",
+        replace_existing=True,
+    )
+    scheduler.add_job(
+        reconcile_pending_yookassa_payments_job,
+        trigger="interval",
+        seconds=60,
+        max_instances=1,
+        coalesce=True,
+        id="client-yookassa-payment-reconciliation",
         replace_existing=True,
     )
     scheduler.add_job(

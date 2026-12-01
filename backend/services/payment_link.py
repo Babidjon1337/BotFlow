@@ -322,6 +322,14 @@ def _build_yookassa_receipt(
     }
 
 
+def _yookassa_confirmation_url(data: dict[str, Any]) -> str | None:
+    confirmation = data.get("confirmation")
+    if not isinstance(confirmation, dict):
+        return None
+    url = confirmation.get("confirmation_url")
+    return str(url) if url else None
+
+
 async def _create_yookassa_link(
     creds: dict,
     amount: float,
@@ -420,7 +428,14 @@ async def _create_yookassa_link(
                 data["id"],
                 amount,
             )
-            return data["confirmation"]["confirmation_url"]
+            confirmation_url = _yookassa_confirmation_url(data)
+            if not confirmation_url:
+                logger.warning(
+                    "ЮKassa приняла платёж %s, но не вернула ссылку подтверждения; сверим его статус отдельно.",
+                    data.get("id"),
+                )
+                return None
+            return confirmation_url
 
         resp_lower = response.text.lower()
         if response.status_code == 400 and (
@@ -448,7 +463,14 @@ async def _create_yookassa_link(
                 if client_payment:
                     await set_client_payment_provider_id(client_payment.id, str(data["id"]))
                 logger.info("Счёт ЮKassa без чека успешно создан: order_id=%s", data["id"])
-                return data["confirmation"]["confirmation_url"]
+                confirmation_url = _yookassa_confirmation_url(data)
+                if not confirmation_url:
+                    logger.warning(
+                        "ЮKassa приняла платёж %s без ссылки подтверждения.",
+                        data.get("id"),
+                    )
+                    return None
+                return confirmation_url
 
             response = no_receipt_resp
             resp_lower = response.text.lower()
@@ -482,7 +504,14 @@ async def _create_yookassa_link(
                 if client_payment:
                     await set_client_payment_provider_id(client_payment.id, str(data["id"]))
                 logger.info("Счёт ЮKassa с фискализацией успешно создан: order_id=%s", data["id"])
-                return data["confirmation"]["confirmation_url"]
+                confirmation_url = _yookassa_confirmation_url(data)
+                if not confirmation_url:
+                    logger.warning(
+                        "ЮKassa приняла платёж %s без ссылки подтверждения.",
+                        data.get("id"),
+                    )
+                    return None
+                return confirmation_url
 
             response = receipt_resp
             resp_lower = response.text.lower()

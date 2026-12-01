@@ -6,7 +6,7 @@ from decimal import Decimal
 from typing import Any
 
 from fastapi.encoders import jsonable_encoder
-from sqlalchemy import and_, delete, func, or_, select
+from sqlalchemy import and_, delete, func, or_, select, update
 from sqlalchemy.orm import joinedload
 
 from database.models import BotConfig, ClientPayment, Lead, ScheduledTask, Tariff, async_session
@@ -236,14 +236,6 @@ async def mark_client_payment_succeeded(
                     tariff_item.total_revenue = (tariff_item.total_revenue or Decimal("0.00")) + payment.amount
             except Exception:
                 pass
-        elif not newly_paid and payment.tariff_id:
-            try:
-                tariff_uuid = uuid.UUID(str(payment.tariff_id))
-                tariff_item = await session.get(Tariff, tariff_uuid)
-                if tariff_item:
-                    tariff_item.total_revenue = (tariff_item.total_revenue or Decimal("0.00")) + payment.amount
-            except Exception:
-                pass
         await session.execute(
             delete(ScheduledTask).where(ScheduledTask.lead_id == lead.id)
         )
@@ -468,6 +460,46 @@ async def get_due_client_payment_delivery_ids(limit: int = 50) -> list[uuid.UUID
             .limit(limit)
         )
         return list(rows)
+
+
+async def get_due_yookassa_payment_reconciliation_ids(
+    limit: int = 50,
+) -> list[uuid.UUID]:
+    """Claim stale pending YooKassa payments for a bounded status check."""
+    now = datetime.now(timezone.utc)
+    checked_before = now - timedelta(minutes=5)
+    created_after = now - timedelta(days=14)
+    created_before = now - timedelta(seconds=45)
+    async with async_session() as session:
+        rows = await session.scalars(
+            select(ClientPayment.id)
+            .where(
+                ClientPayment.status == "pending",
+                ClientPayment.provider == "yookassa",
+                ClientPayment.provider_payment_id.is_not(None),
+                ClientPayment.created_at >= created_after,
+                ClientPayment.created_at <= created_before,
+                or_(
+                    ClientPayment.provider_status_checked_at.is_(None),
+                    ClientPayment.provider_status_checked_at <= checked_before,
+                ),
+            )
+            .order_by(
+                ClientPayment.provider_status_checked_at.asc().nullsfirst(),
+                ClientPayment.created_at.asc(),
+            )
+            .limit(limit)
+            .with_for_update(skip_locked=True)
+        )
+        payment_ids = list(rows)
+        if payment_ids:
+            await session.execute(
+                update(ClientPayment)
+                .where(ClientPayment.id.in_(payment_ids))
+                .values(provider_status_checked_at=now)
+            )
+            await session.commit()
+        return payment_ids
 
 
 async def get_lead_subscriptions(bot_id: int, lead_id: int) -> list[ClientPayment]:

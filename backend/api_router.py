@@ -3231,20 +3231,60 @@ async def submit_checkout_payment(payment_id: str, body: CheckoutPayRequest):
     if not payment:
         raise HTTPException(status_code=404, detail="Платёж не найден")
 
-    if payment.status == "succeeded":
-        return {
-            "status": "already_paid",
-            "message": "Этот счёт уже успешно оплачен.",
-            "return_url": f"https://t.me/{payment.bot.username}" if payment.bot and payment.bot.username else None,
-        }
-
-    # Сохраняем email для лида конкретного бота
+    # Keep the buyer email even when this is a retry of an already-created
+    # provider payment. This also lets us recover a paid order before creating
+    # another payment at YooKassa.
     if payment.lead_id:
         try:
             await update_lead_email(payment.lead_id, clean_email)
             logger.info("Email %s сохранён для лида %s бота %s", clean_email, payment.lead_id, payment.bot_id)
         except Exception as e:
             logger.warning("Не удалось сохранить email для лида: %s", e)
+
+    if (
+        getattr(payment, "provider", None) == "yookassa"
+        and getattr(payment, "provider_payment_id", None)
+    ):
+        from services.payment_reconciliation import reconcile_yookassa_client_payment
+
+        if await reconcile_yookassa_client_payment(payment.id):
+            return {
+                "status": "already_paid",
+                "message": "Этот счёт уже успешно оплачен. Доступ отправлен в Telegram.",
+                "return_url": f"https://t.me/{payment.bot.username}" if payment.bot and payment.bot.username else None,
+            }
+
+        from services.payment_providers.yookassa import YooKassaProvider
+
+        provider_state = await YooKassaProvider().check_payment_status(
+            payment.bot, payment.provider_payment_id
+        )
+        provider_confirmation = (
+            (provider_state.raw_response or {}).get("confirmation")
+            if isinstance(provider_state.raw_response, dict)
+            else None
+        )
+        confirmation_url = (
+            provider_confirmation.get("confirmation_url")
+            if isinstance(provider_confirmation, dict)
+            else None
+        )
+        if confirmation_url:
+            return {"confirmation_url": confirmation_url}
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                "Платёж уже создан и проверяется ЮKassa. Не создавайте повторный счёт; "
+                "обновите страницу через минуту или обратитесь к автору бота."
+            ),
+        )
+
+    if payment.status == "succeeded":
+        return {
+            "status": "already_paid",
+            "message": "Этот счёт уже успешно оплачен.",
+            "return_url": f"https://t.me/{payment.bot.username}" if payment.bot and payment.bot.username else None,
+        }
 
     tariff = payment.tariff_snapshot or {}
     tariff_name = str(tariff.get("name") or "Доступ").strip()
@@ -3279,6 +3319,18 @@ async def submit_checkout_payment(payment_id: str, body: CheckoutPayRequest):
         )
 
     if not payment_url:
+        if (
+            getattr(payment, "provider", None) == "yookassa"
+            and getattr(payment, "provider_payment_id", None)
+        ):
+            from services.payment_reconciliation import reconcile_yookassa_client_payment
+
+            if await reconcile_yookassa_client_payment(payment.id):
+                return {
+                    "status": "already_paid",
+                    "message": "Платёж уже прошёл. Доступ отправлен в Telegram.",
+                    "return_url": f"https://t.me/{payment.bot.username}" if payment.bot and payment.bot.username else None,
+                }
         logger.error("Не удалось сформировать ссылку ЮKassa для платежа %s с email %s", payment.id, clean_email)
         raise HTTPException(
             status_code=502,

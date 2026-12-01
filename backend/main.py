@@ -447,23 +447,18 @@ async def universal_payment_webhook(
         fulfillment = await process_client_payment_fulfillment(
             payment.id, getattr(request.app.state, "session", None)
         )
-        if not newly_paid or (
+        is_recurring_payment = (
             isinstance(payment.tariff_snapshot, dict)
             and (
                 payment.tariff_snapshot.get("payment_type") == "recurring"
                 or payment.tariff_snapshot.get("paymentType") == "recurring"
             )
-        ):
+        )
+        if newly_paid and is_recurring_payment:
             from services.payment_webhook import extend_subscription_access
             await extend_subscription_access(payment.id)
 
-        if (
-            isinstance(payment.tariff_snapshot, dict)
-            and (
-                payment.tariff_snapshot.get("payment_type") == "recurring"
-                or payment.tariff_snapshot.get("paymentType") == "recurring"
-            )
-        ):
+        if is_recurring_payment:
             try:
                 from database.requests.subscription_rq import create_subscription_from_payment
                 await create_subscription_from_payment(

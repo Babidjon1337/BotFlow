@@ -262,6 +262,9 @@ class ClientPayment(Base):
     owner_notification_next_retry_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), index=True)
     owner_notification_error: Mapped[Optional[str]] = mapped_column(Text)
     owner_notified_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+    provider_status_checked_at: Mapped[Optional[datetime]] = mapped_column(
+        DateTime(timezone=True), index=True
+    )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=lambda: datetime.now(timezone.utc)
     )
