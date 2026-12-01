@@ -47,6 +47,16 @@ async def create_subscription_from_payment(
     next_charge = paid_time + delta
 
     async with async_session() as session:
+        # Payments are commonly returned from a closed SQLAlchemy session by
+        # webhook and fulfillment code. Never lazy-load payment.lead here:
+        # fetch the scalar Telegram ID in the session that creates the row.
+        lead_telegram_id = await session.scalar(
+            select(Lead.telegram_id).where(
+                Lead.id == payment.lead_id,
+                Lead.bot_id == payment.bot_id,
+            )
+        )
+
         # Check if subscription already exists for this payment or lead+tariff
         existing = await session.scalar(
             select(Subscription).where(
@@ -82,7 +92,7 @@ async def create_subscription_from_payment(
         new_sub = Subscription(
             bot_id=payment.bot_id,
             lead_id=payment.lead_id,
-            user_id=payment.lead.telegram_id if payment.lead else None,
+            user_id=lead_telegram_id,
             tariff_id=payment.tariff_id,
             tariff_snapshot=snapshot,
             initial_payment_id=payment.id,

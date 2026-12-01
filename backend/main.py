@@ -468,8 +468,8 @@ async def universal_payment_webhook(
                 from database.requests.subscription_rq import create_subscription_from_payment
                 await create_subscription_from_payment(
                     payment=payment,
-                    binding_id=verified_payment.payment_id,
-                    subscription_id=str(verified_payment.payment_id),
+                    binding_id=verified_payment.payment_method_id if verified_payment.payment_method_saved else None,
+                    subscription_id=None,
                 )
             except Exception as sub_exc:
                 logger.warning("Не удалось сохранить запись подписки: %s", sub_exc)

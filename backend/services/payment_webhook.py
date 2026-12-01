@@ -47,6 +47,8 @@ class VerifiedPayment:
     amount: Decimal | None = None
     currency: str | None = None
     customer_email: str | None = None
+    payment_method_id: str | None = None
+    payment_method_saved: bool = False
 
 
 def _get_credentials(bot_config: Any) -> dict[str, Any]:
@@ -477,6 +479,16 @@ async def _verify_yookassa(
         amount,
         currency,
         customer_email=yk_email,
+        payment_method_id=(
+            str(verified_payment.get("payment_method", {}).get("id"))
+            if isinstance(verified_payment.get("payment_method"), dict)
+            and verified_payment["payment_method"].get("id")
+            else None
+        ),
+        payment_method_saved=(
+            isinstance(verified_payment.get("payment_method"), dict)
+            and verified_payment["payment_method"].get("saved") is True
+        ),
     )
 
 

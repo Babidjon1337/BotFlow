@@ -5,8 +5,8 @@ from decimal import Decimal
 from typing import Any
 import uuid
 
-from sqlalchemy import delete, func, select
-from database.models import ClientPayment, Tariff, async_session
+from sqlalchemy import func, select
+from database.models import ClientPayment, Subscription, Tariff, async_session
 
 
 async def create_tariff(
@@ -109,6 +109,7 @@ async def update_tariff(
         if not tariff:
             return None
 
+        previous_price = tariff.price
         if name is not None:
             tariff.name = name.strip()
         if description is not None:
@@ -134,6 +135,23 @@ async def update_tariff(
         if media_assets is not None:
             tariff.media_assets = list(media_assets)
 
+        # A tariff price change updates the next renewal price for existing
+        # active subscriptions. Their initial payment remains unchanged.
+        if tariff.price != previous_price:
+            subscriptions = list(
+                await session.scalars(
+                    select(Subscription).where(
+                        Subscription.tariff_id == str(tariff.id),
+                        Subscription.status.in_(("active", "past_due")),
+                    )
+                )
+            )
+            for subscription in subscriptions:
+                subscription.amount = tariff.price
+                snapshot = dict(subscription.tariff_snapshot or {})
+                snapshot["price"] = float(tariff.price)
+                subscription.tariff_snapshot = snapshot
+
         tariff.updated_at = datetime.now(timezone.utc)
         await session.commit()
         await session.refresh(tariff)
@@ -141,16 +159,20 @@ async def update_tariff(
 
 
 async def delete_tariff(tariff_id: uuid.UUID | str) -> bool:
-    """Delete a tariff by ID. Returns True if deleted."""
+    """Stop selling a tariff while preserving subscriptions and their terms."""
     try:
         norm_id = uuid.UUID(str(tariff_id))
     except (ValueError, TypeError):
         return False
 
     async with async_session() as session:
-        result = await session.execute(delete(Tariff).where(Tariff.id == norm_id))
+        tariff = await session.get(Tariff, norm_id)
+        if not tariff:
+            return False
+        tariff.is_active = False
+        tariff.updated_at = datetime.now(timezone.utc)
         await session.commit()
-        return result.rowcount > 0
+        return True
 
 
 async def get_tariff_summary_stats(bot_id: int) -> dict[str, Any]:

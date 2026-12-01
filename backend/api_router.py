@@ -2148,7 +2148,11 @@ async def delete_tariff_endpoint(
     except Exception as exc:
         logger.warning("Не удалось удалить тариф из воронки: %s", exc)
 
-    return {"status": "ok", "message": "Тариф удален", "tariffId": str(tariff.id)}
+    return {
+        "status": "ok",
+        "message": "Тариф снят с продажи. Действующие подписки сохраняются.",
+        "tariffId": str(tariff.id),
+    }
 
 
 
