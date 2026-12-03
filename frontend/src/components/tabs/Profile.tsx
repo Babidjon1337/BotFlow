@@ -27,6 +27,11 @@ export const Profile = () => {
 
   const activeBotsCount = appState.bots.filter((b) => b.status === "active").length;
   const totalLeadsCount = appState.bots.reduce((acc, bot) => acc + (bot.usersCount || 0), 0);
+  const formatDate = (value?: string | null) => {
+    if (!value) return "дата уточняется";
+    const date = new Date(value);
+    return Number.isNaN(date.getTime()) ? "дата уточняется" : new Intl.DateTimeFormat("ru-RU", { day: "numeric", month: "short" }).format(date);
+  };
 
   const saveNotifications = async () => {
     setIsSavingNotifications(true);
@@ -229,7 +234,7 @@ export const Profile = () => {
                   <div>
                     <div className="flex flex-wrap items-center gap-2">
                       <h3 className="text-[16px] md:text-[18px] font-black text-[var(--color-foreground)] leading-tight tracking-tight">
-                        {isAdmin ? "Тариф: Администратор" : "Подписка на ботов"}
+                        {isAdmin ? "Тариф: Администратор" : "Оплата и подписки"}
                       </h3>
                       <span
                         className="rounded-full px-2.5 py-0.5 text-[11px] font-bold"
@@ -238,13 +243,13 @@ export const Profile = () => {
                           color: isAdmin ? "#fff" : "var(--color-foreground-secondary)",
                         }}
                       >
-                        {isAdmin ? "ADMIN" : "1 бот = 990 ₽/мес"}
+                        {isAdmin ? "ADMIN" : "990 ₽ · 30 дней за бота"}
                       </span>
                     </div>
                     <p className="mt-1 text-[13px] text-[var(--color-foreground-secondary)] leading-relaxed">
                       {isAdmin
                         ? "Полный административный доступ ко всем функциям платформы."
-                        : "Оплата только за опубликованных ботов (990 ₽/мес). Черновики бесплатны."}
+                        : "Оплата только за включённые боты. Выключенные не тарифицируются; при запуске после окончания срока сумма показывается заранее."}
                     </p>
                   </div>
                 </div>
@@ -254,7 +259,7 @@ export const Profile = () => {
                   onClick={() => setActiveTab?.(isAdmin ? "admin_stats" : "subscription")}
                   className="h-10 px-4 rounded-xl font-bold text-xs bg-[var(--color-primary)] text-white hover:opacity-90 transition-opacity flex items-center justify-center gap-1.5 shadow-sm shrink-0 self-start sm:self-auto"
                 >
-                  {isAdmin ? "Панель админа" : "Управление подписками"}
+                  {isAdmin ? "Панель админа" : "Подписка и оплата"}
                   <ArrowRight size={14} />
                 </button>
               </div>
@@ -269,6 +274,11 @@ export const Profile = () => {
                     {appState.bots.map((bot) => {
                       const isActive = bot.status === "active";
                       const isFree = bot.hasLifetimeLicense;
+                      const subscriptionCurrent = bot.subscriptionStatus === "active"
+                        && (!bot.subscriptionEndsAt || new Date(bot.subscriptionEndsAt).getTime() > Date.now());
+                      const accountSubscriptionCurrent = !bot.subscriptionStatus
+                        && isActive
+                        && appState.subscriptionStatus === "active";
                       return (
                         <div
                           key={bot.id}
@@ -313,9 +323,15 @@ export const Profile = () => {
                             >
                               {isFree
                                 ? "Бессрочно · 0 ₽"
-                                : isActive
-                                ? "Активен · 990 ₽/мес"
-                                : "Черновик · 0 ₽"}
+                                : subscriptionCurrent
+                                  ? isActive
+                                    ? `${(bot.subscriptionAmountRub ?? 990).toLocaleString("ru-RU")} ₽ · оплачен`
+                                    : `Выключен · оплачено до ${formatDate(bot.subscriptionEndsAt)} · 0 ₽`
+                                  : accountSubscriptionCurrent
+                                    ? "Доступ по подписке аккаунта"
+                                    : isActive
+                                      ? "Требуется оплата"
+                                      : "Черновик · 0 ₽"}
                             </span>
                           </div>
                         </div>

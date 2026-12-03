@@ -60,6 +60,8 @@ async def create_saas_payment(
     amount: int,
     attempt: int = 0,
     bot_id: int | None = None,
+    offer_accepted_at: datetime | None = None,
+    recurring_consent_at: datetime | None = None,
 ) -> SaasPayment:
     async with async_session() as session:
         payment = SaasPayment(
@@ -69,6 +71,9 @@ async def create_saas_payment(
             amount=Decimal(str(amount)),
             idempotence_key=str(uuid.uuid4()),
             attempt=attempt,
+            offer_accepted_at=offer_accepted_at,
+            offer_version="2026-12-03" if offer_accepted_at else None,
+            recurring_consent_at=recurring_consent_at,
         )
         session.add(payment)
         await session.commit()
@@ -98,6 +103,18 @@ async def get_saas_payment_by_provider_id(provider_payment_id: str) -> SaasPayme
             .options(joinedload(SaasPayment.user))
             .where(SaasPayment.yookassa_payment_id == provider_payment_id)
         )
+
+
+async def has_pending_saas_payment(user_id: int, bot_id: int) -> bool:
+    async with async_session() as session:
+        return bool(await session.scalar(
+            select(SaasPayment.id).where(
+                SaasPayment.user_id == user_id,
+                SaasPayment.bot_id == bot_id,
+                SaasPayment.product.in_(("pro_initial", "pro_renewal")),
+                SaasPayment.status == "pending",
+            ).limit(1)
+        ))
 
 
 async def _apply_bot_subscription(
@@ -161,6 +178,7 @@ async def apply_successful_saas_payment(
     user_id: int,
     product: str,
     payment_method_enc: bytes | None = None,
+    payment_method_title: str | None = None,
 ) -> tuple[bool, User | None]:
     """Apply an already verified YooKassa payment exactly once."""
     now = datetime.now(timezone.utc)
@@ -198,16 +216,25 @@ async def apply_successful_saas_payment(
             # Per-bot модель: оплата продлевает подписку конкретного бота,
             # аккаунт-уровень не трогаем (legacy-подписки живут отдельно).
             await _apply_bot_subscription(
-                session, payment.bot_id, int(payment.amount), now, payment_method_enc
+                session,
+                payment.bot_id,
+                int(payment.amount),
+                now,
+                payment_method_enc or user.subscription_payment_method_enc,
             )
             if payment_method_enc is not None and user.subscription_payment_method_enc is None:
                 user.subscription_payment_method_enc = payment_method_enc
+                user.subscription_payment_method_title = payment_method_title
+            if payment_method_enc is not None:
+                user.subscription_recurring_consent_at = payment.recurring_consent_at or payment.offer_accepted_at or user.subscription_recurring_consent_at
         else:
             period_start = max(user.subscription_ends_at or now, now)
             user.subscription_ends_at = period_start + timedelta(days=30)
             user.subscription_auto_renew = payment_method_enc is not None or user.subscription_auto_renew
             if payment_method_enc is not None:
                 user.subscription_payment_method_enc = payment_method_enc
+                user.subscription_payment_method_title = payment_method_title
+                user.subscription_recurring_consent_at = payment.recurring_consent_at or payment.offer_accepted_at or user.subscription_recurring_consent_at
             user.subscription_retry_count = 0
             user.subscription_next_retry_at = user.subscription_ends_at
             user.subscription_grace_until = None
@@ -338,3 +365,13 @@ async def cancel_subscription_auto_renew(user_id: int) -> User | None:
         await session.commit()
         await session.refresh(user)
         return user
+
+
+async def defer_bot_subscription_retry(bot_id: int) -> None:
+    async with async_session() as session:
+        subscription = await session.scalar(
+            select(BotSubscription).where(BotSubscription.bot_id == bot_id).with_for_update()
+        )
+        if subscription:
+            subscription.next_retry_at = datetime.now(timezone.utc) + timedelta(days=1)
+            await session.commit()

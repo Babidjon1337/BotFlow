@@ -56,6 +56,8 @@ class User(Base):
     )
     subscription_auto_renew: Mapped[bool] = mapped_column(Boolean, default=False)
     subscription_payment_method_enc: Mapped[Optional[bytes]] = mapped_column(nullable=True)
+    subscription_payment_method_title: Mapped[Optional[str]] = mapped_column(String(128), nullable=True)
+    subscription_recurring_consent_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
     subscription_retry_count: Mapped[int] = mapped_column(Integer, default=0)
     subscription_next_retry_at: Mapped[Optional[datetime]] = mapped_column(
         DateTime(timezone=True), index=True
@@ -421,12 +423,28 @@ class SaasPayment(Base):
         String(64), unique=True, index=True
     )
     attempt: Mapped[int] = mapped_column(Integer, default=0)
+    offer_accepted_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    offer_version: Mapped[Optional[str]] = mapped_column(String(32), nullable=True)
+    recurring_consent_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
     paid_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=lambda: datetime.now(timezone.utc)
     )
 
     user: Mapped["User"] = relationship(back_populates="saas_payments")
+
+
+class PaymentMethodSetup(Base):
+    """One short-lived YooKassa card-binding attempt owned by a BotFlow user."""
+
+    __tablename__ = "payment_method_setups"
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    yookassa_payment_id: Mapped[Optional[str]] = mapped_column(String(64), unique=True, nullable=True)
+    provider_payment_method_id: Mapped[Optional[str]] = mapped_column(String(128), nullable=True)
+    status: Mapped[str] = mapped_column(String(20), default="pending", index=True)
+    consent_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
 
 
 class GatewayConnection(Base):

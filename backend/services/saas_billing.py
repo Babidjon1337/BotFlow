@@ -2,6 +2,7 @@
 
 import json
 import uuid
+from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
 from typing import Any
 
@@ -17,6 +18,7 @@ from config import (
 from database.requests.billing_rq import (
     apply_successful_saas_payment,
     create_saas_payment,
+    defer_bot_subscription_retry,
     defer_subscription_retry,
     get_last_paid_amount,
     mark_saas_payment_failed,
@@ -58,6 +60,7 @@ async def create_checkout(
     receipt_email: str | None = None,
     amount_rub: int | None = None,
     bot_id: int | None = None,
+    offer_accepted: bool = False,
 ) -> dict[str, str]:
     """Создаёт платёж подписки. amount_rub задаёт итог с доплатами за функционал.
 
@@ -72,7 +75,12 @@ async def create_checkout(
     if amount < SAAS_BOT_BASE_PRICE_RUB:
         raise BillingError("Сумма подписки меньше базовой цены")
 
-    payment = await create_saas_payment(user_id, product, amount, bot_id=bot_id)
+    consent_at = datetime.now(timezone.utc) if offer_accepted else None
+    payment = await create_saas_payment(
+        user_id, product, amount, bot_id=bot_id,
+        offer_accepted_at=consent_at,
+        recurring_consent_at=consent_at,
+    )
     metadata: dict[str, str] = {
         "saas_payment_id": str(payment.id),
         "user_id": str(user_id),
@@ -153,6 +161,11 @@ async def verify_billing_notification(payload: dict[str, Any]) -> tuple[bool, An
 
     payment = response.json()
     metadata = payment.get("metadata") or {}
+    # Card binding is confirmed by an authenticated Mini App request after the
+    # YooKassa redirect. The webhook acknowledges it but never replaces a card
+    # before the owner explicitly consented and the setup is re-checked.
+    if metadata.get("payment_method_setup_id"):
+        return False, None
     try:
         local_payment_id = uuid.UUID(str(metadata["saas_payment_id"]))
         user_id = int(metadata["user_id"])
@@ -187,6 +200,7 @@ async def verify_billing_notification(payload: dict[str, Any]) -> tuple[bool, An
             user_id=user_id,
             product=product,
             payment_method_enc=method_enc,
+            payment_method_title=(method.get("title") if method_enc else None),
         )
     except SaasPaymentInvariantError as exc:
         raise BillingError("Подтверждённый платёж не совпадает с заказом системы.") from exc
@@ -198,6 +212,7 @@ async def create_recurring_payment(
     *,
     bot_id: int | None = None,
     attempt: int | None = None,
+    offer_accepted: bool = False,
 ):
     """Одно серверное продление подписки; выдача остаётся webhook-driven.
 
@@ -209,12 +224,15 @@ async def create_recurring_payment(
         raise BillingError("Сохранённый способ оплаты не найден.")
     shop_id, secret_key = _credentials()
     amount = int(amount_rub) if amount_rub else await get_last_paid_amount(user.id)
+    consent_at = datetime.now(timezone.utc) if offer_accepted else None
     payment = await create_saas_payment(
         user.id,
         "pro_renewal",
         amount,
         attempt=attempt if attempt is not None else user.subscription_retry_count + 1,
         bot_id=bot_id,
+        offer_accepted_at=consent_at,
+        recurring_consent_at=consent_at,
     )
     method_id = crypto.decrypt(user.subscription_payment_method_enc)
     metadata = {
@@ -252,5 +270,62 @@ async def create_recurring_payment(
         raise BillingError("Платёж за продление был отклонён банком или YooKassa.")
     if data.get("status") == "succeeded" and data.get("paid") is True:
         return await verify_billing_notification({"object": {"id": data["id"]}})
-    await defer_subscription_retry(user.id)
+    if bot_id is not None:
+        await defer_bot_subscription_retry(bot_id)
+    else:
+        await defer_subscription_retry(user.id)
     return False, None
+
+
+async def create_card_binding(user_id: int) -> dict[str, str]:
+    """Start YooKassa's zero-amount card verification; token is saved only after confirmation."""
+    from database.models import PaymentMethodSetup, async_session
+    from sqlalchemy import update
+
+    setup_id = uuid.uuid4()
+    shop_id, secret_key = _credentials()
+    payload = {
+        "amount": {"value": "0.00", "currency": "RUB"},
+        "capture": True,
+        "confirmation": {
+            "type": "redirect",
+            "return_url": WEBAPP_URL or "https://t.me/",
+        },
+        "payment_method_data": {"type": "bank_card"},
+        "save_payment_method": True,
+        "description": "Привязка карты для подписки BotFlow",
+        "metadata": {"payment_method_setup_id": str(setup_id), "user_id": str(user_id)},
+    }
+    try:
+        async with httpx.AsyncClient(timeout=10.0) as client:
+            response = await client.post(
+                "https://api.yookassa.ru/v3/payments",
+                json=payload,
+                auth=(shop_id, secret_key),
+                headers={"Idempotence-Key": str(setup_id)},
+            )
+    except httpx.HTTPError as exc:
+        raise BillingError("YooKassa временно недоступна. Попробуйте позже.") from exc
+    if response.status_code != 200:
+        raise BillingError("Не удалось начать привязку карты. Проверьте настройки YooKassa.")
+    data = response.json()
+    try:
+        confirmation_url = data["confirmation"]["confirmation_url"]
+        provider_payment_id = str(data["id"])
+    except (KeyError, TypeError) as exc:
+        raise BillingError("YooKassa вернула некорректные данные.") from exc
+
+    async with async_session() as session:
+        await session.execute(update(PaymentMethodSetup).where(
+            PaymentMethodSetup.user_id == user_id,
+            PaymentMethodSetup.status == "pending",
+        ).values(status="failed"))
+        session.add(PaymentMethodSetup(
+            id=setup_id,
+            user_id=user_id,
+            yookassa_payment_id=provider_payment_id,
+            status="pending",
+            consent_at=datetime.now(timezone.utc),
+        ))
+        await session.commit()
+    return {"setupId": str(setup_id), "confirmationUrl": confirmation_url}

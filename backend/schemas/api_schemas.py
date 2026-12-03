@@ -63,6 +63,14 @@ class BillingAutoRenewRequest(BaseModel):
     model_config = ConfigDict(populate_by_name=True)
 
 
+class BillingActivateBotRequest(BaseModel):
+    bot_id: int = Field(alias="botId")
+    confirmed_amount_rub: int = Field(alias="confirmedAmountRub", ge=0)
+    offer_accepted: bool = Field(default=False, alias="offerAccepted")
+
+    model_config = ConfigDict(populate_by_name=True)
+
+
 class NotificationSettingsRequest(BaseModel):
     email: Optional[str] = None
     email_receipts_enabled: bool = Field(default=True, alias="emailReceiptsEnabled")

@@ -47,7 +47,7 @@ type BotAccess =
 
 function getBotAccess(bot: BotConfig, accountStatus: string, accountUntil: string | null, accountAutoRenew: boolean): BotAccess {
   if (bot.hasLifetimeLicense) return { kind: "lifetime", endsAt: null, autoRenew: false };
-  if (bot.subscriptionStatus === "active") {
+  if (bot.subscriptionStatus === "active" && (!bot.subscriptionEndsAt || new Date(bot.subscriptionEndsAt).getTime() > Date.now())) {
     return {
       kind: "active",
       endsAt: bot.subscriptionEndsAt ?? null,
@@ -82,6 +82,10 @@ export const Subscription = () => {
   const [email, setEmail] = useState(appState.userEmail || "");
   const [savingEmail, setSavingEmail] = useState(false);
   const [emailError, setEmailError] = useState<string | null>(null);
+  const [hasSavedCard, setHasSavedCard] = useState(false);
+  const [savedCardTitle, setSavedCardTitle] = useState<string | null>(null);
+  const [cardConsent, setCardConsent] = useState(false);
+  const [pendingSetupId, setPendingSetupId] = useState<string | null>(() => localStorage.getItem("billing-card-setup-id"));
 
   useEffect(() => setEmail(appState.userEmail || ""), [appState.userEmail]);
 
@@ -105,6 +109,8 @@ export const Subscription = () => {
         emailBillingNotificationsEnabled: billing.email_billing_notifications_enabled,
         bots: botsRes.bots.map(mapApiBot),
       }));
+      setHasSavedCard(Boolean(billing.has_saved_payment_method));
+      setSavedCardTitle(billing.payment_method_title || null);
     } catch {
       if (showIndicator) {
         setToastType("error");
@@ -139,7 +145,7 @@ export const Subscription = () => {
   });
   const renewingBots = billableBots.filter((bot) => {
     const access = getBotAccess(bot, accountStatus, accountPaidUntil, accountAutoRenew);
-    return access.kind === "active" && access.autoRenew;
+    return bot.status === "active" && access.kind === "active" && access.autoRenew;
   });
   const recurringTotal = renewingBots.reduce(
     (total, bot) => total + (bot.subscriptionAmountRub ?? MONTH_PRICE),
@@ -165,6 +171,99 @@ export const Subscription = () => {
     } catch (error) {
       setToastType("error");
       setToastMessage(error instanceof Error ? error.message : "Не удалось создать платёж.");
+    } finally {
+      setBusyBotId(null);
+    }
+  };
+
+  const startCardSetup = async () => {
+    if (!cardConsent || busyBotId) return;
+    setBusyBotId("card");
+    try {
+      const { apiService } = await import("../../services/api");
+      const setup = await apiService.startPaymentMethodSetup(true);
+      localStorage.setItem("billing-card-setup-id", setup.setupId);
+      setPendingSetupId(setup.setupId);
+      const telegram = (window as Window & { Telegram?: { WebApp?: { openLink?: (url: string) => void } } }).Telegram?.WebApp;
+      if (telegram?.openLink) telegram.openLink(setup.confirmationUrl);
+      else window.location.assign(setup.confirmationUrl);
+    } catch (error) {
+      setToastType("error");
+      setToastMessage(error instanceof Error ? error.message : "Не удалось привязать карту.");
+    } finally {
+      setBusyBotId(null);
+    }
+  };
+
+  const confirmCardSetup = async () => {
+    if (!pendingSetupId || busyBotId) return;
+    setBusyBotId("card");
+    try {
+      const { apiService } = await import("../../services/api");
+      const billing = await apiService.confirmPaymentMethodSetup(pendingSetupId);
+      setHasSavedCard(Boolean(billing.has_saved_payment_method));
+      setSavedCardTitle(billing.payment_method_title || null);
+      localStorage.removeItem("billing-card-setup-id");
+      setPendingSetupId(null);
+      setCardConsent(false);
+      setToastType("success");
+      setToastMessage("Карта привязана. Новая заменит старую только после подтверждения.");
+      await loadBilling();
+    } catch (error) {
+      setToastType("error");
+      setToastMessage(error instanceof Error ? error.message : "YooKassa ещё не подтвердила карту.");
+    } finally {
+      setBusyBotId(null);
+    }
+  };
+
+  const detachCard = async () => {
+    showConfirm({
+      type: "warning",
+      title: "Отвязать карту?",
+      message: "Будущие автоматические списания остановятся. Оплаченный доступ сохранится до даты окончания. Для запуска позже потребуется снова привязать карту или оплатить через YooKassa.",
+      confirmText: "Отвязать карту",
+      cancelText: "Оставить",
+      onConfirm: () => void (async () => {
+        setBusyBotId("card");
+        try {
+          const { apiService } = await import("../../services/api");
+          const billing = await apiService.removePaymentMethod();
+          setHasSavedCard(Boolean(billing.has_saved_payment_method));
+          setSavedCardTitle(null);
+          await loadBilling();
+          setToastType("success");
+          setToastMessage("Карта отвязана; автосписания выключены.");
+        } catch (error) {
+          setToastType("error");
+          setToastMessage(error instanceof Error ? error.message : "Не удалось отвязать карту.");
+        } finally {
+          setBusyBotId(null);
+        }
+      })(),
+    });
+  };
+
+  const payAndStart = async () => {
+    if (!purchaseBot) return startCheckout();
+    if (!hasSavedCard) return startCheckout(purchaseBot);
+    if (!offerAccepted || busyBotId) return;
+    setBusyBotId(purchaseBot.id);
+    try {
+      const { apiService } = await import("../../services/api");
+      const result = await apiService.activateBotWithSavedCard(purchaseBot.id, purchasePrice, true);
+      setPurchaseOpen(false);
+      if (result.status === "payment_pending") {
+        setToastType("success");
+        setToastMessage("Платёж обрабатывается. После подтверждения нажмите «Запустить» ещё раз.");
+      } else {
+        setToastType("success");
+        setToastMessage("Оплата подтверждена, бот запущен.");
+      }
+      await loadBilling();
+    } catch (error) {
+      setToastType("error");
+      setToastMessage(error instanceof Error ? error.message : "Не удалось оплатить и запустить бота.");
     } finally {
       setBusyBotId(null);
     }
@@ -292,10 +391,10 @@ export const Subscription = () => {
             <h2 id="bots-heading" className="text-lg font-bold tracking-tight text-fg-primary">Ваши боты</h2>
             <p className="mt-0.5 text-micro text-fg-tertiary">Следующее списание, доступ и настройки</p>
           </div>
-          {!isAdmin && billingEnabled && (
-            <Button size="sm" onClick={() => openPurchase()} className="shrink-0 gap-1.5 rounded-xl">
-              <CreditCard className="size-3.5" aria-hidden="true" />
-              Купить бота
+          {!isAdmin && billingEnabled && bots.length > 0 && (
+            <Button size="sm" onClick={handleCreateBotClick} className="shrink-0 gap-1.5 rounded-xl">
+              <Bot className="size-3.5" aria-hidden="true" />
+              Создать бота
             </Button>
           )}
         </div>
@@ -320,7 +419,9 @@ export const Subscription = () => {
                   ? "Черновик · бесплатно до публикации"
                   : access.kind === "unpaid"
                     ? "Доступ не оплачен"
-                    : access.autoRenew
+                    : bot.status !== "active"
+                      ? "Бот выключен · списаний не будет"
+                      : access.autoRenew
                       ? `Следующее списание · ${formatDate(dueDate)}`
                       : `Доступ оплачен до · ${formatDate(dueDate)}`;
               return (
@@ -339,8 +440,8 @@ export const Subscription = () => {
                       {isActive && !isAdmin && <span className="whitespace-nowrap font-mono text-sm font-semibold tabular-nums text-fg-primary">{formatPrice(amount)} <span className="font-sans text-xs font-medium text-fg-tertiary">/ 30 дней</span></span>}
                       {(access.kind === "lifetime" || access.kind === "draft") && <span className="whitespace-nowrap text-xs font-medium text-fg-tertiary">Без списаний</span>}
                       {isActive && (
-                        <span className={`rounded-full px-2 py-1 text-[10px] font-bold uppercase tracking-wide ${access.autoRenew ? "bg-success/10 text-success" : "bg-warning/15 text-warning"}`}>
-                          {access.autoRenew ? "Автопродление включено" : "Автопродление отключено"}
+                        <span className={`rounded-full px-2 py-1 text-[10px] font-bold uppercase tracking-wide ${bot.status !== "active" ? "bg-muted text-fg-tertiary" : access.autoRenew ? "bg-success/10 text-success" : "bg-warning/15 text-warning"}`}>
+                          {bot.status !== "active" ? "Бот выключен · списаний нет" : access.autoRenew ? "Автопродление включено" : "Автопродление отключено"}
                         </span>
                       )}
                     </div>
@@ -384,6 +485,28 @@ export const Subscription = () => {
           </div>
         )}
       </section>
+
+      {!isAdmin && billingEnabled && (
+        <section aria-labelledby="payment-method-heading" className="rounded-2xl border border-border bg-card p-4 sm:p-5">
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div className="flex items-start gap-3">
+              <span className="grid size-9 shrink-0 place-items-center rounded-xl bg-primary/10 text-primary"><CreditCard className="size-4" /></span>
+              <div><h2 id="payment-method-heading" className="font-semibold text-fg-primary">Карта для подписок</h2><p className="mt-1 text-micro text-fg-secondary">{hasSavedCard ? `Привязана: ${savedCardTitle || "карта YooKassa"}` : "Карта пока не привязана"}</p></div>
+            </div>
+            {hasSavedCard && <Button variant="ghost" size="sm" disabled={busyBotId === "card"} onClick={detachCard} className="h-8 text-micro text-danger hover:bg-danger-soft">Отвязать</Button>}
+          </div>
+          <p className="mt-3 text-micro leading-relaxed text-fg-secondary">Базовая подписка стоит 990 ₽ за бот на 30 дней. Выключенный бот не списывается. Если срок оплаты прошёл, при повторном запуске сначала покажем точную сумму и попросим подтвердить списание.</p>
+          <label className="mt-3 flex cursor-pointer items-start gap-2.5 text-micro leading-relaxed text-fg-secondary">
+            <input type="checkbox" checked={cardConsent} onChange={(event) => setCardConsent(event.target.checked)} className="mt-0.5 size-4 shrink-0 accent-[var(--color-primary)]" />
+            <span>Разрешаю хранить токен карты у YooKassa и списывать стоимость подписки за включённые боты раз в 30 дней. Выключенный бот не тарифицируется; автопродление можно отключить в кабинете.</span>
+          </label>
+          <div className="mt-3 flex flex-wrap gap-2">
+            <Button variant="outline" size="sm" disabled={!cardConsent || busyBotId === "card"} onClick={() => void startCardSetup()} className="h-9 rounded-lg text-micro">{hasSavedCard ? "Привязать другую карту" : "Привязать карту"}</Button>
+            {pendingSetupId && <Button size="sm" disabled={busyBotId === "card"} onClick={() => void confirmCardSetup()} className="h-9 rounded-lg text-micro">Проверить привязку</Button>}
+          </div>
+          <p className="mt-2 text-[11px] leading-relaxed text-fg-tertiary">Данные карты обрабатывает YooKassa; BotFlow хранит только платёжный токен и название карты. Привязка без списания доступна, если она включена в настройках магазина YooKassa.</p>
+        </section>
+      )}
 
       <section className="grid gap-3 sm:grid-cols-[1fr_auto] sm:items-end">
         <div>
@@ -455,7 +578,8 @@ export const Subscription = () => {
           setOfferAccepted={setOfferAccepted}
           busy={busyBotId !== null}
           onClose={() => setPurchaseOpen(false)}
-          onPay={() => void startCheckout(purchaseBot ?? undefined)}
+          onPay={() => void payAndStart()}
+          hasSavedCard={hasSavedCard}
         />
       )}
     </motion.main>
@@ -472,9 +596,10 @@ interface PurchaseDialogProps {
   busy: boolean;
   onClose: () => void;
   onPay: () => void;
+  hasSavedCard: boolean;
 }
 
-function PurchaseDialog({ bot, amount, email, setEmail, offerAccepted, setOfferAccepted, busy, onClose, onPay }: PurchaseDialogProps) {
+function PurchaseDialog({ bot, amount, email, setEmail, offerAccepted, setOfferAccepted, busy, onClose, onPay, hasSavedCard }: PurchaseDialogProps) {
   return (
     <div className="fixed inset-0 z-[130] grid place-items-end bg-black/50 p-0 backdrop-blur-[3px] sm:place-items-center sm:p-4" onMouseDown={(event) => { if (event.target === event.currentTarget) onClose(); }}>
       <section role="dialog" aria-modal="true" aria-labelledby="purchase-title" className="w-full max-w-md rounded-t-[24px] border border-border bg-card p-5 shadow-2xl sm:rounded-[24px] sm:p-6">
@@ -486,7 +611,7 @@ function PurchaseDialog({ bot, amount, email, setEmail, offerAccepted, setOfferA
           <button type="button" aria-label="Закрыть" onClick={onClose} className="rounded-lg p-2 text-fg-tertiary hover:bg-muted hover:text-fg-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"><X className="size-4" /></button>
         </div>
         <div className="mt-5 flex items-end justify-between rounded-2xl border border-border bg-muted/30 p-4">
-          <div><p className="text-micro text-fg-secondary">Telegram и воронка продаж</p><p className="mt-1 text-micro text-fg-tertiary">Автосписание раз в 30 дней, его можно отключить</p></div>
+          <div><p className="text-micro text-fg-secondary">Telegram и воронка продаж</p><p className="mt-1 text-micro text-fg-tertiary">30 дней доступа. Если бот выключен в дату продления, списания не будет. При запуске после окончания срока сумма будет показана до подтверждения.</p></div>
           <strong className="whitespace-nowrap font-mono text-lg tabular-nums text-fg-primary">{formatPrice(amount)}<span className="font-sans text-xs font-medium text-fg-tertiary"> / 30 дней</span></strong>
         </div>
         <label htmlFor="purchase-email" className="mt-4 block text-sm font-semibold text-fg-primary">Email для чека <span className="font-normal text-fg-tertiary">· можно пропустить</span></label>
@@ -497,7 +622,7 @@ function PurchaseDialog({ bot, amount, email, setEmail, offerAccepted, setOfferA
           <span>Принимаю <a href="/legal/offer" target="_blank" rel="noreferrer" className="font-semibold text-primary underline">публичную оферту</a> и подтверждаю автосписание {formatPrice(amount)} раз в 30 дней. Отключить автопродление можно в настройках подписки.</span>
         </label>
         <Button disabled={!offerAccepted || busy} onClick={onPay} className="mt-4 h-11 w-full gap-2 rounded-xl text-sm font-semibold">
-          {busy ? "Готовим оплату…" : <>Перейти к оплате <CreditCard className="size-4" aria-hidden="true" /></>}
+          {busy ? "Готовим оплату…" : <>{hasSavedCard && bot ? `Списать ${formatPrice(amount)} и запустить` : "Перейти к оплате"} <CreditCard className="size-4" aria-hidden="true" /></>}
         </Button>
       </section>
     </div>

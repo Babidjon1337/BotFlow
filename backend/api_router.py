@@ -12,6 +12,7 @@ from html import escape
 from fastapi import APIRouter, File, HTTPException, Query, Request, UploadFile
 from fastapi.responses import FileResponse, Response, StreamingResponse
 from pydantic import BaseModel
+import httpx
 from loggers import logger
 from config import (
     ADMIN_TELEGRAM_IDS,
@@ -117,6 +118,7 @@ from schemas.api_schemas import (
     BillingCheckoutRequest,
     BillingCancelRequest,
     BillingAutoRenewRequest,
+    BillingActivateBotRequest,
     BillingCheckoutResponse,
     NotificationSettingsRequest,
     AdminLifetimeLicenseRequest,
@@ -143,7 +145,7 @@ from schemas.api_schemas import (
     TariffStatsResponse,
     TariffUpdateRequest,
 )
-from services.saas_billing import BillingError, PRODUCTS, create_checkout
+from services.saas_billing import BillingError, PRODUCTS, create_checkout, create_card_binding, create_recurring_payment
 from services.entitlements import (
     available_lifetime_licenses,
     is_pro_active,
@@ -524,6 +526,8 @@ def _user_payload(user, telegram_id: int) -> dict:
         ),
         "slots_bought": user.lifetime_slots,
         "subscription_auto_renew": user.subscription_auto_renew,
+        "has_saved_payment_method": bool(user.subscription_payment_method_enc),
+        "payment_method_title": user.subscription_payment_method_title,
         "subscription_retry_count": user.subscription_retry_count,
         "billing_enabled": BILLING_ENABLED,
         "email": user.email,
@@ -1313,6 +1317,7 @@ async def create_billing_checkout(request: Request, body: BillingCheckoutRequest
             receipt_email=checkout_email if user.email_receipts_enabled else None,
             amount_rub=quote_total_rub,
             bot_id=bot_id,
+            offer_accepted=body.offer_accepted,
         )
     except (UnsupportedScenarioError, UnsupportedPlatformError) as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -1361,6 +1366,152 @@ async def billing_status(request: Request):
     return _user_payload(user, current_user.telegram_id)
 
 
+@api_router.post("/api/billing/payment-method/setup")
+async def start_payment_method_setup(request: Request, body: dict):
+    if not BILLING_ENABLED:
+        raise HTTPException(status_code=403, detail="Оплата пока выключена для этого приложения.")
+    if body.get("recurringAccepted") is not True:
+        raise HTTPException(status_code=422, detail="Подтвердите условия регулярных списаний.")
+    current_user = await get_current_user(request)
+    user = await create_user_if_not_exists(telegram_id=current_user.telegram_id)
+    try:
+        return await create_card_binding(user.id)
+    except BillingError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@api_router.post("/api/billing/payment-method/confirm")
+async def confirm_payment_method_setup(request: Request, body: dict):
+    from database.models import PaymentMethodSetup, User, async_session
+    from sqlalchemy import select, update
+
+    current_user = await get_current_user(request)
+    user = await create_user_if_not_exists(telegram_id=current_user.telegram_id)
+    try:
+        setup_id = UUID(str(body.get("setupId")))
+    except (ValueError, TypeError) as exc:
+        raise HTTPException(status_code=422, detail="Не удалось определить привязку карты.") from exc
+    async with async_session() as session:
+        setup = await session.scalar(select(PaymentMethodSetup).where(
+            PaymentMethodSetup.id == setup_id,
+            PaymentMethodSetup.user_id == user.id,
+        ).with_for_update())
+        if not setup:
+            raise HTTPException(status_code=404, detail="Привязка карты не найдена.")
+        if setup.status == "active":
+            db_user = await session.get(User, user.id)
+            return _user_payload(db_user or user, current_user.telegram_id)
+        if setup.status != "pending":
+            raise HTTPException(status_code=409, detail="Эта привязка карты уже отменена. Начните привязку заново.")
+        if setup.created_at < datetime.now(timezone.utc) - timedelta(days=1):
+            setup.status = "failed"
+            await session.commit()
+            raise HTTPException(status_code=410, detail="Срок этой ссылки истёк. Начните привязку карты заново.")
+        if not setup.yookassa_payment_id:
+            raise HTTPException(status_code=409, detail="YooKassa ещё не создала запрос привязки.")
+        try:
+            from services.saas_billing import _credentials
+            shop_id, secret_key = _credentials()
+            async with httpx.AsyncClient(timeout=10.0) as client:
+                response = await client.get(
+                    f"https://api.yookassa.ru/v3/payments/{setup.yookassa_payment_id}",
+                    auth=(shop_id, secret_key),
+                )
+        except (httpx.HTTPError, BillingError) as exc:
+            raise HTTPException(status_code=503, detail="Не удалось проверить привязку в YooKassa.") from exc
+        if response.status_code != 200:
+            raise HTTPException(status_code=503, detail="YooKassa пока не подтвердила привязку.")
+        payment = response.json()
+        method = payment.get("payment_method") or {}
+        if payment.get("status") != "succeeded" or method.get("saved") is not True or not method.get("id"):
+            if payment.get("status") == "canceled":
+                setup.status = "failed"
+                await session.commit()
+                raise HTTPException(status_code=400, detail="Привязка карты отменена в YooKassa.")
+            raise HTTPException(status_code=409, detail="Привязка ещё не завершена. Вернитесь после подтверждения YooKassa.")
+        db_user = await session.get(User, user.id, with_for_update=True)
+        db_user.subscription_payment_method_enc = crypto.encrypt(str(method["id"]))
+        db_user.subscription_payment_method_title = method.get("title") or "Карта YooKassa"
+        db_user.subscription_recurring_consent_at = setup.consent_at
+        setup.provider_payment_method_id = str(method["id"])
+        setup.status = "active"
+        await session.execute(update(PaymentMethodSetup).where(
+            PaymentMethodSetup.user_id == user.id,
+            PaymentMethodSetup.id != setup.id,
+            PaymentMethodSetup.status == "pending",
+        ).values(status="failed"))
+        # Автосписание включается только для оплаченных, ещё действующих ботов.
+        from database.models import BotSubscription, BotConfig
+        await session.commit()
+        await session.refresh(db_user)
+        return _user_payload(db_user, current_user.telegram_id)
+
+
+@api_router.post("/api/billing/payment-method/remove")
+async def remove_payment_method(request: Request):
+    from database.models import BotSubscription, BotConfig, PaymentMethodSetup, User, async_session
+    from sqlalchemy import select, update
+
+    current_user = await get_current_user(request)
+    user = await create_user_if_not_exists(telegram_id=current_user.telegram_id)
+    async with async_session() as session:
+        db_user = await session.get(User, user.id, with_for_update=True)
+        db_user.subscription_payment_method_enc = None
+        db_user.subscription_payment_method_title = None
+        db_user.subscription_recurring_consent_at = None
+        db_user.subscription_auto_renew = False
+        db_user.subscription_next_retry_at = None
+        await session.execute(
+            update(PaymentMethodSetup)
+            .where(PaymentMethodSetup.user_id == user.id, PaymentMethodSetup.status == "pending")
+            .values(status="failed")
+        )
+        await session.execute(
+            update(BotSubscription)
+            .where(BotSubscription.bot_id.in_(select(BotConfig.id).where(BotConfig.owner_id == user.id)))
+            .values(auto_renew=False, next_retry_at=None, retry_count=0, grace_until=None)
+        )
+        await session.commit()
+        await session.refresh(db_user)
+        return _user_payload(db_user, current_user.telegram_id)
+
+
+@api_router.post("/api/billing/activate-bot")
+async def activate_bot_with_saved_card(request: Request, body: BillingActivateBotRequest):
+    if not BILLING_ENABLED:
+        raise HTTPException(status_code=403, detail="Оплата пока выключена для этого приложения.")
+    if not body.offer_accepted:
+        raise HTTPException(status_code=422, detail="Подтвердите оферту и сумму списания.")
+    bot = await get_owned_bot(body.bot_id, request)
+    current_user = await get_current_user(request)
+    user = await create_user_if_not_exists(telegram_id=current_user.telegram_id)
+    if bot.has_lifetime_license or is_pro_active(user):
+        return await _toggle_client_bot(bot, request, action="start", allow_admin_entitlement_bypass=False)
+    subscription = await get_bot_subscription(bot.id)
+    now = datetime.now(timezone.utc)
+    if subscription and bot_entitlement_service.can_publish(subscription) and subscription.ends_at and subscription.ends_at > now:
+        return await _toggle_client_bot(bot, request, action="start", allow_admin_entitlement_bypass=False)
+    scenario_type = getattr(bot, "scenario_type", None) or BASE_SCENARIO_TYPE
+    amount = bot_pricing_service.quote(scenario_type, {"telegram"}).total_minor // 100
+    if amount != body.confirmed_amount_rub:
+        raise HTTPException(status_code=409, detail={"message": "Цена изменилась. Проверьте сумму и подтвердите ещё раз.", "amountRub": amount})
+    if not user.subscription_payment_method_enc:
+        raise HTTPException(status_code=409, detail="Сначала оплатите первый период через YooKassa или привяжите карту.")
+    from database.requests.billing_rq import has_pending_saas_payment
+    if await has_pending_saas_payment(user.id, bot.id):
+        raise HTTPException(status_code=409, detail="Платёж уже обрабатывается. Обновите страницу через минуту.")
+    try:
+        paid, _ = await create_recurring_payment(
+            user, amount_rub=amount, bot_id=bot.id, attempt=0, offer_accepted=True
+        )
+    except BillingError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if not paid:
+        return {"status": "payment_pending", "message": "Платёж обрабатывается. После подтверждения вернитесь и нажмите «Запустить» ещё раз."}
+    refreshed_bot = await get_owned_bot(bot.id, request)
+    return await _toggle_client_bot(refreshed_bot, request, action="start", allow_admin_entitlement_bypass=False)
+
+
 @api_router.post("/api/billing/cancel")
 async def cancel_billing(request: Request, body: BillingCancelRequest | None = None):
     current_user = await get_current_user(request)
@@ -1379,10 +1530,14 @@ async def toggle_billing_auto_renew(request: Request, body: BillingAutoRenewRequ
     user = await create_user_if_not_exists(telegram_id=current_user.telegram_id)
     if body and body.bot_id:
         await get_owned_bot(int(body.bot_id), request)
+        if body.enabled and not user.subscription_payment_method_enc:
+            raise HTTPException(status_code=409, detail="Сначала привяжите карту для автосписаний.")
         await set_bot_subscription_auto_renew(int(body.bot_id), body.enabled)
     else:
         if not body.enabled:
             user = await cancel_subscription_auto_renew(user.id) or user
+        elif not user.subscription_payment_method_enc:
+            raise HTTPException(status_code=409, detail="Сначала привяжите карту для автосписаний.")
     return _user_payload(user, current_user.telegram_id)
 
 

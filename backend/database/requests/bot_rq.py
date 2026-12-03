@@ -137,6 +137,11 @@ async def get_bot_subscriptions_due_for_renewal(
                 BotSubscription.retry_count < 3,
                 BotSubscription.next_retry_at.is_not(None),
                 BotSubscription.next_retry_at <= effective_now,
+                BotConfig.status == "active",
+                or_(
+                    BotConfig.lifecycle_status == "published",
+                    BotConfig.lifecycle_status.is_(None),
+                ),
                 User.subscription_payment_method_enc.is_not(None),
             )
             .order_by(BotSubscription.next_retry_at.asc())

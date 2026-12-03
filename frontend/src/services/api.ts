@@ -15,6 +15,8 @@ export interface BillingState {
   email: string | null;
   email_receipts_enabled: boolean;
   email_billing_notifications_enabled: boolean;
+  has_saved_payment_method: boolean;
+  payment_method_title: string | null;
 }
 
 export interface BillingProduct {
@@ -941,6 +943,31 @@ export const apiService = {
     return fetchApi<BillingState>("/api/billing/auto-renew", {
       method: "POST",
       body: JSON.stringify(botId ? { botId, enabled } : { enabled }),
+    });
+  },
+
+  async startPaymentMethodSetup(recurringAccepted: boolean) {
+    return fetchApi<{ setupId: string; confirmationUrl: string }>("/api/billing/payment-method/setup", {
+      method: "POST",
+      body: JSON.stringify({ recurringAccepted }),
+    });
+  },
+
+  async confirmPaymentMethodSetup(setupId: string) {
+    return fetchApi<BillingState>("/api/billing/payment-method/confirm", {
+      method: "POST",
+      body: JSON.stringify({ setupId }),
+    });
+  },
+
+  async removePaymentMethod() {
+    return fetchApi<BillingState>("/api/billing/payment-method/remove", { method: "POST" });
+  },
+
+  async activateBotWithSavedCard(botId: string | number, confirmedAmountRub: number, offerAccepted: boolean) {
+    return fetchApi<{ status: string; message?: string; botStatus?: "active" | "draft" }>("/api/billing/activate-bot", {
+      method: "POST",
+      body: JSON.stringify({ botId, confirmedAmountRub, offerAccepted }),
     });
   },
 
