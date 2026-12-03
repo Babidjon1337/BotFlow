@@ -67,7 +67,7 @@ function TelegramGlyph({ active }: { active: boolean }) {
 /**
  * Интеграции бота — единый центр подключений:
  * 1. Платформы: Telegram (токен) + VK/MAX «скоро».
- * 2. Касса: ЮKassa / Robokassa / Prodamus с инструкцией по ключам и webhook.
+ * 2. Касса: ЮKassa / Robokassa с инструкцией по ключам и webhook.
  * 3. Подключение: после сохранения токена/кассы — кнопка «Открыть бота → START».
  * 4. Оферта.
  */
@@ -649,12 +649,12 @@ export function BotIntegrationsScreen({ bot }: BotIntegrationsScreenProps) {
 
         {!hasCashier && (
           <p className="px-1 text-body-sm text-fg-secondary">
-            Можно работать без кассы — бот соберёт заявки. Чтобы принимать оплату, выберите одну из трёх:
+            Можно работать без кассы — бот соберёт заявки. Чтобы принимать оплату, выберите кассу:
           </p>
         )}
 
         <div className="flex flex-col gap-2.5 sm:grid sm:grid-cols-3 sm:gap-3">
-          {PROVIDERS.map((provider) => {
+          {PROVIDERS.filter((provider) => provider.id !== 'prodamus' || (hasCashier && bot.paymentProvider === 'prodamus')).map((provider) => {
             const isActiveCashier = hasCashier && bot.paymentProvider === provider.id;
             const isSelected = selectedProvider === provider.id;
             return (

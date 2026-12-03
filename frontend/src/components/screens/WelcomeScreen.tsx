@@ -446,7 +446,7 @@ export function WelcomeScreen({ onCreateBot }: WelcomeScreenProps) {
                 ))}
               </ul>
               <div className="mt-5 flex flex-wrap gap-2">
-                {['ЮKassa', 'Robokassa', 'Prodamus'].map((name) => (
+                {['ЮKassa', 'Robokassa'].map((name) => (
                   <span
                     key={name}
                     className="inline-flex items-center rounded-full border border-border bg-muted px-3 py-1.5 text-micro font-semibold text-fg-secondary"

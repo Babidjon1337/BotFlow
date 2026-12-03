@@ -52,7 +52,7 @@ const FEATURES = [
   },
   {
     title: "Приём платежей прямо в боте",
-    desc: "Интегрируйте ЮKassa, Robokassa или Prodamus в 2 клика. Продавайте цифровые товары, подписки или услуги с мгновенной фиксацией оплаты.",
+    desc: "Подключите ЮKassa или Robokassa. Продавайте цифровые товары, подписки или услуги с фиксацией оплаты.",
     icon: <CreditCard size={22} />,
     color: "var(--color-accent)",
     colorSoft: "var(--color-accent-soft)",
@@ -391,8 +391,8 @@ export const Home = () => {
               transition={{ delay: 0.3, duration: 0.3 }}
               className="text-[15px] md:text-base text-[var(--color-foreground-secondary)] max-w-[480px] leading-relaxed mb-8"
             >
-              Создавайте умные воронки продаж, принимайте оплаты через ЮKassa,
-              Robokassa или Prodamus и возвращайте клиентов автоматическими
+              Создавайте умные воронки продаж, принимайте оплаты через ЮKassa
+              или Robokassa и возвращайте клиентов автоматическими
               дожимами.
             </motion.p>
             <motion.div

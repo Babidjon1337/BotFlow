@@ -2,7 +2,6 @@ import { useCallback, useEffect, useState } from "react";
 import { motion } from "framer-motion";
 import {
   ArrowDownRight,
-  ArrowUpRight,
   Bot,
   CalendarClock,
   Check,
@@ -142,6 +141,10 @@ export const Subscription = () => {
   const billableBots = bots.filter((bot) => {
     const access = getBotAccess(bot, accountStatus, accountPaidUntil, accountAutoRenew);
     return access.kind === "active" && !bot.hasLifetimeLicense;
+  });
+  const payableBots = bots.filter((bot) => {
+    const access = getBotAccess(bot, accountStatus, accountPaidUntil, accountAutoRenew);
+    return !bot.hasLifetimeLicense && (access.kind === "unpaid" || access.kind === "draft");
   });
   const renewingBots = billableBots.filter((bot) => {
     const access = getBotAccess(bot, accountStatus, accountPaidUntil, accountAutoRenew);
@@ -377,10 +380,28 @@ export const Subscription = () => {
             <span className="grid size-10 shrink-0 place-items-center rounded-xl bg-success/10 text-success"><Check className="size-5" /></span>
             <div><h2 className="font-semibold text-fg-primary">Новых списаний не запланировано</h2><p className="mt-1 text-sm leading-relaxed text-fg-secondary">Доступ к оплаченным ботам сохранится до указанной даты. Автопродление можно включить у нужного бота.</p></div>
           </div>
+        ) : !billingEnabled && !isAdmin ? (
+          <div className="flex items-start gap-3">
+            <span className="grid size-10 shrink-0 place-items-center rounded-xl bg-warning/10 text-warning"><CreditCard className="size-5" /></span>
+            <div><h2 className="font-semibold text-fg-primary">Оплата пока выключена</h2><p className="mt-1 text-sm leading-relaxed text-fg-secondary">Покупка и запуск станут доступны после включения оплаты BotFlow.</p></div>
+          </div>
         ) : (
           <div className="flex items-start gap-3">
             <span className="grid size-10 shrink-0 place-items-center rounded-xl bg-muted text-fg-secondary"><CreditCard className="size-5" /></span>
             <div><h2 className="font-semibold text-fg-primary">Сейчас регулярных списаний нет</h2><p className="mt-1 text-sm leading-relaxed text-fg-secondary">{bots.some((bot) => bot.hasLifetimeLicense) ? "Боты с бессрочным доступом не требуют оплаты." : "Оплата появится перед публикацией бота. Черновики можно настраивать бесплатно."}</p></div>
+          </div>
+        )}
+        {!isAdmin && payableBots.length > 0 && (
+          <div className="mt-4 flex flex-wrap items-center justify-between gap-3 border-t border-border/70 pt-4">
+            <p className="text-sm text-fg-secondary">{billingEnabled ? "Чтобы запустить неоплаченного бота, оформите доступ на 30 дней." : "Сейчас нельзя перейти к оплате: приём платежей BotFlow выключен."}</p>
+            <Button
+              disabled={!billingEnabled}
+              onClick={() => payableBots.length === 1 ? openPurchase(payableBots[0]) : document.getElementById("bots-heading")?.scrollIntoView({ behavior: "smooth", block: "start" })}
+              className="h-10 gap-2 rounded-xl px-4"
+            >
+              <CreditCard className="size-4" aria-hidden="true" />
+              {billingEnabled ? payableBots.length === 1 ? `Оплатить ${formatPrice(payableBots[0].subscriptionAmountRub ?? MONTH_PRICE)}` : "Выбрать бота для оплаты" : "Оплата недоступна"}
+            </Button>
           </div>
         )}
       </section>
@@ -389,7 +410,7 @@ export const Subscription = () => {
         <div className="mb-3 flex items-center justify-between gap-3">
           <div>
             <h2 id="bots-heading" className="text-lg font-bold tracking-tight text-fg-primary">Ваши боты</h2>
-            <p className="mt-0.5 text-micro text-fg-tertiary">Следующее списание, доступ и настройки</p>
+            <p className="mt-0.5 text-micro text-fg-tertiary">Тариф, срок доступа и управление ботами</p>
           </div>
           {!isAdmin && billingEnabled && bots.length > 0 && (
             <Button size="sm" onClick={handleCreateBotClick} className="shrink-0 gap-1.5 rounded-xl">
@@ -433,6 +454,7 @@ export const Subscription = () => {
                       </div>
                       <div className="min-w-0">
                         <h3 className="truncate font-semibold text-fg-primary">{bot.name}</h3>
+                        <p className="mt-0.5 text-micro text-fg-secondary">Telegram · воронка продаж, которую можно менять</p>
                         <p className="mt-0.5 text-micro text-fg-tertiary">{accessLabel}</p>
                       </div>
                     </div>
@@ -451,11 +473,12 @@ export const Subscription = () => {
                     <button
                       type="button"
                       onClick={() => setDetailsBot(bot)}
-                      className="inline-flex items-center gap-1.5 rounded-lg py-1.5 text-micro font-semibold text-fg-secondary transition hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+                      aria-label={`Посмотреть, что входит в тариф «${bot.name}»`}
+                      className="inline-flex min-h-9 items-center gap-2 rounded-lg border border-border bg-muted/40 px-3 py-1.5 text-micro font-semibold text-fg-secondary transition hover:border-primary/40 hover:bg-primary/5 hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
                     >
                       <CircleHelp className="size-3.5" aria-hidden="true" />
-                      Что входит в бота
-                      <ChevronRight className="size-3.5" aria-hidden="true" />
+                      Посмотреть состав тарифа
+                      <ArrowDownRight className="size-3.5" aria-hidden="true" />
                     </button>
 
                     <div className="flex flex-wrap items-center gap-2">
@@ -470,8 +493,13 @@ export const Subscription = () => {
                         </Button>
                       )}
                       {(access.kind === "unpaid" || access.kind === "draft") && !isAdmin && billingEnabled && (
-                        <Button size="sm" disabled={busyBotId === bot.id} onClick={() => openPurchase(bot)} className="h-8 gap-1.5 rounded-lg px-2.5 text-micro">
-                          Купить доступ · {formatPrice(amount)} / 30 дней <ArrowUpRight className="size-3.5" aria-hidden="true" />
+                        <Button size="sm" disabled={busyBotId === bot.id} onClick={() => openPurchase(bot)} className="h-9 gap-1.5 rounded-lg px-3 text-micro">
+                          Оплатить доступ · {formatPrice(amount)} <CreditCard className="size-3.5" aria-hidden="true" />
+                        </Button>
+                      )}
+                      {(access.kind === "unpaid" || access.kind === "draft") && !isAdmin && !billingEnabled && (
+                        <Button size="sm" disabled className="h-9 gap-1.5 rounded-lg px-3 text-micro">
+                          Оплата временно недоступна
                         </Button>
                       )}
                       <Button variant="secondary" size="sm" onClick={() => { selectBot(bot.id); setActiveTab("build"); }} className="h-8 gap-1 rounded-lg px-2.5 text-micro">

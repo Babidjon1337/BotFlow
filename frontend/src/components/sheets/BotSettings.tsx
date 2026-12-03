@@ -415,8 +415,10 @@ export const BotSettings = ({ appState, onClose, onSave }: BotSettingsProps) => 
                       <Shield size={14} className="text-[var(--color-foreground-tertiary)]" />
                       Провайдер
                     </label>
-                    <div className="grid grid-cols-3 gap-2">
-                      {(Object.keys(PAYMENT_PROVIDERS) as PaymentProvider[]).map(p => {
+                    <div className="grid grid-cols-2 gap-2">
+                      {(Object.keys(PAYMENT_PROVIDERS) as PaymentProvider[])
+                        .filter(p => p !== 'prodamus' || p === initialProvider)
+                        .map(p => {
                         const info = PROVIDER_INFO[p];
                         const isSelected = provider === p;
                         return (
