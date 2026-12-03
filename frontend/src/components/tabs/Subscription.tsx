@@ -137,9 +137,14 @@ export const Subscription = () => {
     const access = getBotAccess(bot, accountStatus, accountPaidUntil, accountAutoRenew);
     return access.kind === "active" && !bot.hasLifetimeLicense;
   });
-  const monthlyTotal = isAdmin
-    ? 0
-    : billableBots.reduce((total, bot) => total + (bot.subscriptionAmountRub ?? MONTH_PRICE), 0);
+  const renewingBots = billableBots.filter((bot) => {
+    const access = getBotAccess(bot, accountStatus, accountPaidUntil, accountAutoRenew);
+    return access.kind === "active" && access.autoRenew;
+  });
+  const recurringTotal = renewingBots.reduce(
+    (total, bot) => total + (bot.subscriptionAmountRub ?? MONTH_PRICE),
+    0,
+  );
 
   const startCheckout = async (bot?: BotConfig) => {
     if (!billingEnabled || !offerAccepted) return;
@@ -251,34 +256,41 @@ export const Subscription = () => {
         </button>
       </header>
 
-      <section className="relative overflow-hidden rounded-[22px] border border-border bg-card p-5 sm:p-7">
-        <div className="pointer-events-none absolute inset-y-0 right-0 w-1.5 bg-gradient-to-b from-primary via-violet-400 to-cyan-400" />
-        <div className="flex flex-col gap-5 sm:flex-row sm:items-end sm:justify-between">
-          <div>
-            <div className="flex items-center gap-2 text-micro font-semibold text-fg-secondary">
-              {isAdmin ? <ShieldCheck className="size-4 text-success" /> : <CalendarClock className="size-4 text-primary" />}
-              {isAdmin ? "Полный доступ" : "В месяц за активных ботов"}
+      <section aria-label="Состояние оплаты" className="rounded-[22px] border border-border bg-card p-5 sm:p-6">
+        {isAdmin ? (
+          <div className="flex items-start gap-3">
+            <span className="grid size-10 shrink-0 place-items-center rounded-xl bg-success/10 text-success"><ShieldCheck className="size-5" /></span>
+            <div><h2 className="font-semibold text-fg-primary">Полный доступ</h2><p className="mt-1 text-sm leading-relaxed text-fg-secondary">Для этого аккаунта списания не выполняются.</p></div>
+          </div>
+        ) : renewingBots.length > 0 ? (
+          <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+            <div className="flex items-start gap-3">
+              <span className="grid size-10 shrink-0 place-items-center rounded-xl bg-primary/10 text-primary"><CalendarClock className="size-5" /></span>
+              <div>
+                <p className="text-sm font-semibold text-fg-secondary">Автосписания за 30 дней</p>
+                <p className="mt-1 font-mono text-3xl font-semibold tracking-tight text-fg-primary">{formatPrice(recurringTotal)}</p>
+              </div>
             </div>
-            <p className="mt-2 font-mono text-[clamp(2.5rem,8vw,4rem)] font-semibold leading-none tracking-[-0.07em] text-fg-primary">
-              {isAdmin ? "∞" : formatPrice(monthlyTotal)}
-              {!isAdmin && <span className="ml-2 font-sans text-base font-medium tracking-normal text-fg-tertiary">/ мес.</span>}
-            </p>
+            <p className="max-w-sm text-sm leading-relaxed text-fg-secondary">{renewingBots.length} {renewingBots.length === 1 ? "бот" : renewingBots.length < 5 ? "бота" : "ботов"} с автопродлением. Дата и сумма следующего списания указаны у каждого бота ниже.</p>
           </div>
-          <div className="max-w-xs border-l-2 border-primary/30 pl-3 text-micro leading-relaxed text-fg-secondary">
-            {isAdmin
-              ? "Подписка для аккаунта администратора не списывается."
-              : billableBots.length
-                ? `${billableBots.length} ${billableBots.length === 1 ? "бот на подписке" : "бота на подписке"}. Платите только за опубликованных ботов.`
-                : "Пока нет ботов с регулярной оплатой."}
+        ) : billableBots.length > 0 ? (
+          <div className="flex items-start gap-3">
+            <span className="grid size-10 shrink-0 place-items-center rounded-xl bg-success/10 text-success"><Check className="size-5" /></span>
+            <div><h2 className="font-semibold text-fg-primary">Новых списаний не запланировано</h2><p className="mt-1 text-sm leading-relaxed text-fg-secondary">Доступ к оплаченным ботам сохранится до указанной даты. Автопродление можно включить у нужного бота.</p></div>
           </div>
-        </div>
+        ) : (
+          <div className="flex items-start gap-3">
+            <span className="grid size-10 shrink-0 place-items-center rounded-xl bg-muted text-fg-secondary"><CreditCard className="size-5" /></span>
+            <div><h2 className="font-semibold text-fg-primary">Сейчас регулярных списаний нет</h2><p className="mt-1 text-sm leading-relaxed text-fg-secondary">{bots.some((bot) => bot.hasLifetimeLicense) ? "Боты с бессрочным доступом не требуют оплаты." : "Оплата появится перед публикацией бота. Черновики можно настраивать бесплатно."}</p></div>
+          </div>
+        )}
       </section>
 
       <section aria-labelledby="bots-heading">
         <div className="mb-3 flex items-center justify-between gap-3">
           <div>
             <h2 id="bots-heading" className="text-lg font-bold tracking-tight text-fg-primary">Ваши боты</h2>
-            <p className="mt-0.5 text-micro text-fg-tertiary">Срок, автопродление и состав тарифа</p>
+            <p className="mt-0.5 text-micro text-fg-tertiary">Следующее списание, доступ и настройки</p>
           </div>
           {!isAdmin && billingEnabled && (
             <Button size="sm" onClick={() => openPurchase()} className="shrink-0 gap-1.5 rounded-xl">
@@ -302,6 +314,15 @@ export const Subscription = () => {
               const isActive = access.kind === "active";
               const dueDate = access.kind === "active" ? access.endsAt : null;
               const amount = bot.subscriptionAmountRub ?? MONTH_PRICE;
+              const accessLabel = access.kind === "lifetime"
+                ? "Доступ навсегда · без оплаты"
+                : access.kind === "draft"
+                  ? "Черновик · бесплатно до публикации"
+                  : access.kind === "unpaid"
+                    ? "Доступ не оплачен"
+                    : access.autoRenew
+                      ? `Следующее списание · ${formatDate(dueDate)}`
+                      : `Доступ оплачен до · ${formatDate(dueDate)}`;
               return (
                 <article key={bot.id} className="p-4 sm:p-5">
                   <div className="flex flex-wrap items-start justify-between gap-3">
@@ -311,18 +332,15 @@ export const Subscription = () => {
                       </div>
                       <div className="min-w-0">
                         <h3 className="truncate font-semibold text-fg-primary">{bot.name}</h3>
-                        <p className="mt-0.5 text-micro text-fg-tertiary">
-                          {access.kind === "lifetime" ? "Доступ навсегда" : access.kind === "draft" ? "Черновик · оплаты нет" : access.kind === "unpaid" ? "Подписка закончилась" : access.autoRenew ? `Следующее списание · ${formatDate(dueDate)}` : `Доступ до · ${formatDate(dueDate)}`}
-                        </p>
+                        <p className="mt-0.5 text-micro text-fg-tertiary">{accessLabel}</p>
                       </div>
                     </div>
                     <div className="flex items-center gap-2 pl-[52px] sm:pl-0">
-                      <span className="whitespace-nowrap font-mono text-sm font-semibold tabular-nums text-fg-primary">
-                        {access.kind === "lifetime" || access.kind === "draft" || isAdmin ? "0 ₽" : `${formatPrice(amount)} / мес`}
-                      </span>
+                      {isActive && !isAdmin && <span className="whitespace-nowrap font-mono text-sm font-semibold tabular-nums text-fg-primary">{formatPrice(amount)} <span className="font-sans text-xs font-medium text-fg-tertiary">/ 30 дней</span></span>}
+                      {(access.kind === "lifetime" || access.kind === "draft") && <span className="whitespace-nowrap text-xs font-medium text-fg-tertiary">Без списаний</span>}
                       {isActive && (
                         <span className={`rounded-full px-2 py-1 text-[10px] font-bold uppercase tracking-wide ${access.autoRenew ? "bg-success/10 text-success" : "bg-warning/15 text-warning"}`}>
-                          {access.autoRenew ? "Автоплатёж" : "Отключён"}
+                          {access.autoRenew ? "Автопродление включено" : "Автопродление отключено"}
                         </span>
                       )}
                     </div>
@@ -342,17 +360,17 @@ export const Subscription = () => {
                     <div className="flex flex-wrap items-center gap-2">
                       {isActive && !isAdmin && access.autoRenew && (
                         <Button variant="ghost" size="sm" disabled={busyBotId === bot.id} onClick={() => requestCancel(bot, dueDate)} className="h-8 gap-1.5 rounded-lg px-2.5 text-micro text-danger hover:bg-danger-soft hover:text-danger">
-                          <Power className="size-3.5" aria-hidden="true" /> Отключить автопродление
+                          <Power className="size-3.5" aria-hidden="true" /> Отключить
                         </Button>
                       )}
                       {isActive && !isAdmin && !access.autoRenew && (
                         <Button variant="outline" size="sm" disabled={busyBotId === bot.id} onClick={() => void toggleAutoRenew(bot, true)} className="h-8 gap-1.5 rounded-lg px-2.5 text-micro">
-                          <RefreshCw className="size-3.5" aria-hidden="true" /> Включить снова
+                          <RefreshCw className="size-3.5" aria-hidden="true" /> Включить автопродление
                         </Button>
                       )}
                       {(access.kind === "unpaid" || access.kind === "draft") && !isAdmin && billingEnabled && (
                         <Button size="sm" disabled={busyBotId === bot.id} onClick={() => openPurchase(bot)} className="h-8 gap-1.5 rounded-lg px-2.5 text-micro">
-                          Оплатить {formatPrice(amount)} <ArrowUpRight className="size-3.5" aria-hidden="true" />
+                          Купить доступ · {formatPrice(amount)} / 30 дней <ArrowUpRight className="size-3.5" aria-hidden="true" />
                         </Button>
                       )}
                       <Button variant="secondary" size="sm" onClick={() => { selectBot(bot.id); setActiveTab("build"); }} className="h-8 gap-1 rounded-lg px-2.5 text-micro">
@@ -390,7 +408,7 @@ export const Subscription = () => {
       </section>
 
       <footer className="flex flex-wrap items-center justify-between gap-2 border-t border-border pt-3 text-micro text-fg-tertiary">
-        <span>Подписку можно отключить до следующего списания.</span>
+        <span>Отключение остановит будущие списания; доступ сохранится до оплаченной даты.</span>
         <a href="/legal/offer" target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 font-semibold text-fg-secondary underline decoration-border underline-offset-4 hover:text-primary">
           Публичная оферта <ExternalLink className="size-3" aria-hidden="true" />
         </a>
@@ -417,14 +435,10 @@ export const Subscription = () => {
                 <div><p className="text-sm font-semibold text-fg-primary">Воронка продаж</p><p className="text-micro text-fg-tertiary">Сценарий можно редактировать</p></div>
                 <Check className="ml-auto size-4 text-success" aria-label="Включено" />
               </div>
-              <div className="flex items-center gap-3 py-3.5 text-fg-tertiary">
-                <CircleHelp className="size-4" aria-hidden="true" />
-                <p className="text-micro leading-relaxed">Другие платформы и типы ботов пока недоступны. Новые варианты появятся здесь, когда их можно будет подключить.</p>
-              </div>
             </div>
             <div className="mt-4 flex items-center justify-between gap-3 rounded-xl bg-muted/50 px-3.5 py-3">
-              <span className="text-micro text-fg-secondary">Стоимость при публикации</span>
-              <strong className="font-mono text-sm tabular-nums text-fg-primary">{formatPrice(detailsBot.subscriptionAmountRub ?? MONTH_PRICE)} / мес</strong>
+              <span className="text-micro text-fg-secondary">{detailsBot.hasLifetimeLicense ? "Оплата" : "Стоимость доступа"}</span>
+              <strong className="font-mono text-sm tabular-nums text-fg-primary">{detailsBot.hasLifetimeLicense ? "Не требуется" : `${formatPrice(detailsBot.subscriptionAmountRub ?? MONTH_PRICE)} / 30 дней`}</strong>
             </div>
             <Button className="mt-4 w-full rounded-xl" onClick={() => { selectBot(detailsBot.id); setActiveTab("build"); setDetailsBot(null); }}>Настроить воронку <ArrowDownRight className="size-4" aria-hidden="true" /></Button>
           </section>
@@ -472,15 +486,15 @@ function PurchaseDialog({ bot, amount, email, setEmail, offerAccepted, setOfferA
           <button type="button" aria-label="Закрыть" onClick={onClose} className="rounded-lg p-2 text-fg-tertiary hover:bg-muted hover:text-fg-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"><X className="size-4" /></button>
         </div>
         <div className="mt-5 flex items-end justify-between rounded-2xl border border-border bg-muted/30 p-4">
-          <div><p className="text-micro text-fg-secondary">Telegram · воронка продаж</p><p className="mt-1 text-micro text-fg-tertiary">Автопродление каждые 30 дней</p></div>
-          <strong className="whitespace-nowrap font-mono text-lg tabular-nums text-fg-primary">{formatPrice(amount)}<span className="font-sans text-xs font-medium text-fg-tertiary"> / мес.</span></strong>
+          <div><p className="text-micro text-fg-secondary">Telegram и воронка продаж</p><p className="mt-1 text-micro text-fg-tertiary">Автосписание раз в 30 дней, его можно отключить</p></div>
+          <strong className="whitespace-nowrap font-mono text-lg tabular-nums text-fg-primary">{formatPrice(amount)}<span className="font-sans text-xs font-medium text-fg-tertiary"> / 30 дней</span></strong>
         </div>
         <label htmlFor="purchase-email" className="mt-4 block text-sm font-semibold text-fg-primary">Email для чека <span className="font-normal text-fg-tertiary">· можно пропустить</span></label>
         <input id="purchase-email" type="email" autoComplete="email" value={email} onChange={(event) => setEmail(event.target.value)} placeholder="name@example.com" className="mt-2 h-10 w-full rounded-xl border border-border bg-card px-3.5 text-sm text-fg-primary outline-none placeholder:text-fg-tertiary focus:border-primary focus:ring-2 focus:ring-primary/15" />
         <p className="mt-1.5 text-micro leading-relaxed text-fg-tertiary">Укажете адрес — сохраним его для чеков по будущим оплатам. Оставите поле пустым — email не обязателен.</p>
         <label className="mt-4 flex cursor-pointer items-start gap-2.5 rounded-xl border border-border p-3 text-micro leading-relaxed text-fg-secondary">
           <input type="checkbox" checked={offerAccepted} onChange={(event) => setOfferAccepted(event.target.checked)} className="mt-0.5 size-4 shrink-0 accent-[var(--color-primary)]" />
-          <span>Принимаю <a href="/legal/offer" target="_blank" rel="noreferrer" className="font-semibold text-primary underline">публичную оферту</a> и согласен на автоматическое списание раз в 30 дней. Автопродление можно отключить в любой момент.</span>
+          <span>Принимаю <a href="/legal/offer" target="_blank" rel="noreferrer" className="font-semibold text-primary underline">публичную оферту</a> и подтверждаю автосписание {formatPrice(amount)} раз в 30 дней. Отключить автопродление можно в настройках подписки.</span>
         </label>
         <Button disabled={!offerAccepted || busy} onClick={onPay} className="mt-4 h-11 w-full gap-2 rounded-xl text-sm font-semibold">
           {busy ? "Готовим оплату…" : <>Перейти к оплате <CreditCard className="size-4" aria-hidden="true" /></>}
