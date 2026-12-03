@@ -420,7 +420,7 @@ export const Subscription = () => {
                   : access.kind === "unpaid"
                     ? "Доступ не оплачен"
                     : bot.status !== "active"
-                      ? "Бот выключен · списаний не будет"
+                      ? `Бот выключен · доступ до ${formatDate(dueDate)}, списаний не будет`
                       : access.autoRenew
                       ? `Следующее списание · ${formatDate(dueDate)}`
                       : `Доступ оплачен до · ${formatDate(dueDate)}`;
