@@ -424,8 +424,6 @@ async def universal_payment_webhook(
 
             # The recurring-payment row has no new content to deliver; its
             # owner notice uses the normal durable notification outbox.
-            from services.payment_fulfillment import process_client_payment_fulfillment
-
             await process_client_payment_fulfillment(
                 renewal_payment.id, getattr(request.app.state, "session", None)
             )
@@ -476,9 +474,6 @@ async def universal_payment_webhook(
             except Exception as e:
                 logger.warning("Не удалось сохранить email лида из вебхука: %s", e)
 
-        fulfillment = await process_client_payment_fulfillment(
-            payment.id, getattr(request.app.state, "session", None)
-        )
         is_recurring_payment = (
             isinstance(payment.tariff_snapshot, dict)
             and (
@@ -486,20 +481,20 @@ async def universal_payment_webhook(
                 or payment.tariff_snapshot.get("paymentType") == "recurring"
             )
         )
+        if is_recurring_payment:
+            from database.requests.subscription_rq import create_subscription_from_payment
+            await create_subscription_from_payment(
+                payment=payment,
+                binding_id=verified_payment.payment_method_id if verified_payment.payment_method_saved else None,
+                subscription_id=None,
+            )
+
+        fulfillment = await process_client_payment_fulfillment(
+            payment.id, getattr(request.app.state, "session", None)
+        )
         if newly_paid and is_recurring_payment:
             from services.payment_webhook import extend_subscription_access
             await extend_subscription_access(payment.id)
-
-        if is_recurring_payment:
-            try:
-                from database.requests.subscription_rq import create_subscription_from_payment
-                await create_subscription_from_payment(
-                    payment=payment,
-                    binding_id=verified_payment.payment_method_id if verified_payment.payment_method_saved else None,
-                    subscription_id=None,
-                )
-            except Exception as sub_exc:
-                logger.warning("Не удалось сохранить запись подписки: %s", sub_exc)
 
         logger.info(
             "Платёж обработан: payment_id=%s, new=%s, access=%s, owner_notice=%s",

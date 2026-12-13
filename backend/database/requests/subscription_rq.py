@@ -33,7 +33,7 @@ async def create_subscription_from_payment(
         snapshot.get("payment_type") == "recurring"
         or snapshot.get("paymentType") == "recurring"
     )
-    if not is_recurring:
+    if not is_recurring or snapshot.get("is_recurring_renewal") is True:
         return None
 
     period = (
@@ -47,6 +47,15 @@ async def create_subscription_from_payment(
     next_charge = paid_time + delta
 
     async with async_session() as session:
+        # Serialize webhook retries and respect a cancellation made after the
+        # webhook originally read the payment.
+        current_payment = await session.get(ClientPayment, payment.id, with_for_update=True)
+        if not current_payment or current_payment.status != "succeeded":
+            return None
+        snapshot = current_payment.tariff_snapshot or {}
+        if snapshot.get("auto_renew") is False:
+            return None
+
         # Payments are commonly returned from a closed SQLAlchemy session by
         # webhook and fulfillment code. Never lazy-load payment.lead here:
         # fetch the scalar Telegram ID in the session that creates the row.
@@ -63,13 +72,30 @@ async def create_subscription_from_payment(
                 Subscription.bot_id == payment.bot_id,
                 Subscription.lead_id == payment.lead_id,
                 Subscription.tariff_id == payment.tariff_id,
-                Subscription.status.in_(["active", "past_due"]),
+                (Subscription.initial_payment_id == payment.id)
+                | Subscription.status.in_(["active", "past_due"]),
             )
+            .order_by(Subscription.created_at.desc())
+            .limit(1)
+            .with_for_update(of=Subscription)
         )
 
         effective_binding = binding_id or (payment.provider_payment_id if payment.provider == "prodamus" else None)
 
         if existing:
+            if existing.initial_payment_id == payment.id or (
+                existing.last_charge_at and existing.last_charge_at >= paid_time
+            ):
+                if (
+                    existing.initial_payment_id == payment.id
+                    and existing.status in ("active", "past_due")
+                    and not existing.provider_payment_method_id
+                    and effective_binding
+                ):
+                    existing.provider_payment_method_id = effective_binding
+                    await session.commit()
+                    await session.refresh(existing)
+                return existing
             # Update existing active subscription with fresh payment method / next_charge
             existing.initial_payment_id = payment.id
             existing.amount = payment.amount
