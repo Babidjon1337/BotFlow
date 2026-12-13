@@ -245,7 +245,7 @@ class BotApiResponse(BaseModel):
             scenario_version=getattr(bot, "scenario_payload_version", None),
             lifecycle_status=getattr(bot, "lifecycle_status", None),
             pause_reason=getattr(bot, "pause_reason", None),
-            users_count=bot.users_count,
+            users_count=getattr(bot, "crm_users_count", bot.users_count),
             offer_url=getattr(bot, "offer_url", None),
             offer_installments=getattr(bot, "offer_installments", False),
             offer_file_name=getattr(bot, "offer_file_name", None),

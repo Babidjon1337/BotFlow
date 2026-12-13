@@ -98,7 +98,7 @@ def _admin_bot_payload(
         "username": bot.username,
         "tg_bot_id": bot.tg_bot_id,
         "status": bot.status,
-        "users_count": bot.users_count,
+        "users_count": bot.crm_users_count,
         "is_token_locked": bot.is_token_locked,
         "has_lifetime_license": bot.has_lifetime_license,
         "funnel_complete": bot.funnel_complete,

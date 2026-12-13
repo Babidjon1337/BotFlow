@@ -6,7 +6,7 @@ from typing import Any
 import uuid
 
 from sqlalchemy import func, select
-from database.models import ClientPayment, Subscription, Tariff, async_session
+from database.models import ClientPayment, Lead, Subscription, Tariff, async_session
 
 
 async def create_tariff(
@@ -198,9 +198,10 @@ async def get_tariff_summary_stats(bot_id: int) -> dict[str, Any]:
             select(
                 func.count(func.distinct(ClientPayment.lead_id)),
                 func.coalesce(func.sum(ClientPayment.amount), Decimal("0.00")),
-            ).where(
+            ).join(Lead, Lead.id == ClientPayment.lead_id).where(
                 ClientPayment.bot_id == bot_id,
                 ClientPayment.status == "succeeded",
+                Lead.is_archived.is_(False),
             )
         )
         p_row = payment_res.one()

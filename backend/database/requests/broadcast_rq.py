@@ -5,7 +5,7 @@ from uuid import UUID, uuid4
 
 from sqlalchemy import and_, delete, func, or_, select, String, update
 
-from database.models import Broadcast, BroadcastRecipient, Lead, MediaAsset, async_session
+from database.models import BotConfig, Broadcast, BroadcastRecipient, Lead, MediaAsset, async_session
 from loggers import logger
 
 AUDIENCE_FILTERS = ("all", "paid", "unpaid")
@@ -165,6 +165,7 @@ async def create_broadcast(
     button_data = normalize_broadcast_button(button)
 
     async with async_session() as session:
+        await session.get(BotConfig, bot_id, with_for_update=True)
         leads_query = select(Lead).where(
             Lead.bot_id == bot_id, Lead.is_archived.is_(False)
         )
@@ -220,7 +221,7 @@ async def list_broadcasts(bot_id: int, limit: int = 30) -> list[Broadcast]:
     async with async_session() as session:
         items = await session.scalars(
             select(Broadcast)
-            .where(Broadcast.bot_id == bot_id)
+            .where(Broadcast.bot_id == bot_id, Broadcast.status != "archived")
             .order_by(Broadcast.created_at.desc())
             .limit(max(min(limit, 100), 1))
         )
@@ -325,9 +326,11 @@ async def get_pending_recipients(
     async with async_session() as session:
         items = await session.scalars(
             select(BroadcastRecipient)
+            .join(Broadcast, Broadcast.id == BroadcastRecipient.broadcast_id)
             .where(
                 BroadcastRecipient.broadcast_id == broadcast_id,
                 BroadcastRecipient.status == "pending",
+                Broadcast.status == "sending",
             )
             .limit(max(min(limit, 500), 1))
         )
@@ -468,7 +471,7 @@ async def get_broadcast_media(broadcast: Broadcast) -> list[MediaAsset]:
 async def requeue_failed_recipients(broadcast_id: UUID) -> int:
     """Готовит повтор неудачных доставок: failed -> pending, рассылка -> queued."""
     async with async_session() as session:
-        broadcast = await session.get(Broadcast, broadcast_id)
+        broadcast = await session.get(Broadcast, broadcast_id, with_for_update=True)
         if broadcast is None:
             raise ValueError("Рассылка не найдена")
         if broadcast.status not in ("sent", "failed"):

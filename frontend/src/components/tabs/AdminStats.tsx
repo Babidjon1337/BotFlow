@@ -470,10 +470,10 @@ export function AdminStats() {
 
   const archiveBotLeads = useCallback((bot: AdminBot) => {
     showConfirm({
-      title: "Очистить список лидов?",
-      message: "Лиды исчезнут из CRM, их дожимы будут отменены. Оплаты, аналитика и история блокировки токена сохранятся. Если человек снова нажмёт /start, он станет новым лидом.",
+      title: "Очистить CRM бота?",
+      message: "Аудитория, статистика оплат, выручка и история рассылок начнутся с нуля. Запланированные рассылки будут остановлены, платежи останутся в учёте.",
       type: "danger",
-      confirmText: "Очистить список",
+      confirmText: "Очистить CRM",
       cancelText: "Отмена",
       onConfirm: () => {
         void (async () => {
@@ -481,7 +481,9 @@ export function AdminStats() {
           try {
             const result = await apiService.archiveAdminBotLeads(bot.id);
             setToastType("success");
-            setToastMessage(result.archivedCount ? `Скрыто лидов из CRM: ${result.archivedCount}.` : "В CRM уже нет активных лидов.");
+            setToastMessage(`CRM очищена. Скрыто лидов: ${result.archivedCount}, рассылок: ${result.archivedBroadcasts}.`);
+            await refreshSection();
+            if (selectedUser) await loadUserProfile(selectedUser.user.id);
           } catch (requestError) {
             setToastType("error");
             setToastMessage(requestError instanceof Error ? requestError.message : "Не удалось очистить список лидов.");
@@ -491,7 +493,7 @@ export function AdminStats() {
         })();
       },
     });
-  }, [setToastMessage, setToastType, showConfirm]);
+  }, [loadUserProfile, refreshSection, selectedUser, setToastMessage, setToastType, showConfirm]);
 
   const retryOperation = useCallback((operation: AdminOperation) => {
     showConfirm({
@@ -2001,7 +2003,7 @@ function AdminBotRow({
                     disabled={busy}
                     className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs font-semibold text-[var(--color-danger)] transition-colors hover:bg-[var(--color-danger-soft)] disabled:opacity-60"
                   >
-                    <Trash2Icon /> Очистить лиды CRM
+                    <Trash2Icon /> Очистить CRM
                   </button>
 
                   {/* Отозвать подписку бота (если активна) */}

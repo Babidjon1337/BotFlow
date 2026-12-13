@@ -17,10 +17,12 @@ from sqlalchemy import (
     String,
     Text,
     UniqueConstraint,
+    func,
+    select,
     text,
 )
 from sqlalchemy.ext.asyncio import AsyncAttrs, async_sessionmaker, create_async_engine
-from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
+from sqlalchemy.orm import DeclarativeBase, Mapped, column_property, mapped_column, relationship
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 
 from loggers import logger
@@ -228,6 +230,14 @@ class Lead(Base):
 # ==========================================
 # 4. CLIENT_PAYMENTS (orders for client bots)
 # ==========================================
+BotConfig.crm_users_count = column_property(
+    select(func.count(Lead.id))
+    .where(Lead.bot_id == BotConfig.id, Lead.is_archived.is_(False))
+    .correlate_except(Lead)
+    .scalar_subquery()
+)
+
+
 class ClientPayment(Base):
     """An immutable tariff snapshot and its provider payment lifecycle."""
 

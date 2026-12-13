@@ -1,7 +1,7 @@
 from typing import Optional, Any
 from sqlalchemy import select, update, delete, func, or_, String
 from sqlalchemy.orm import selectinload
-from database.models import User, BotConfig, ScheduledTask, Lead, async_session
+from database.models import User, BotConfig, Broadcast, ScheduledTask, Lead, Tariff, async_session
 from datetime import datetime, timedelta, timezone
 
 from schemas.funnel import FunnelSchemaV2, FunnelSchemaOld
@@ -52,10 +52,11 @@ async def update_lead_email(lead_id: int, email: str) -> None:
             await session.commit()
 
 
-async def archive_leads_by_bot_id(bot_id: int) -> int:
-    """Hide active leads and cancel their drips without deleting payment history."""
+async def reset_bot_crm(bot_id: int) -> tuple[int, int]:
+    """Start a clean CRM while retaining the financial ledger."""
     async with async_session() as session:
         async with session.begin():
+            await session.get(BotConfig, bot_id, with_for_update=True)
             lead_ids = list(
                 (
                     await session.scalars(
@@ -65,17 +66,20 @@ async def archive_leads_by_bot_id(bot_id: int) -> int:
                     )
                 ).all()
             )
-            if not lead_ids:
-                return 0
+            if lead_ids:
+                await session.execute(delete(ScheduledTask).where(ScheduledTask.lead_id.in_(lead_ids)))
+                await session.execute(
+                    update(Lead).where(Lead.id.in_(lead_ids))
+                    .values(is_archived=True, archived_at=datetime.now(timezone.utc))
+                )
             await session.execute(
-                delete(ScheduledTask).where(ScheduledTask.lead_id.in_(lead_ids))
+                update(Tariff).where(Tariff.bot_id == bot_id).values(total_buyers=0, total_revenue=0)
             )
-            await session.execute(
-                update(Lead)
-                .where(Lead.id.in_(lead_ids))
-                .values(is_archived=True, archived_at=datetime.now(timezone.utc))
+            broadcasts = await session.execute(
+                update(Broadcast).where(Broadcast.bot_id == bot_id, Broadcast.status != "archived")
+                .values(status="archived", completed_at=func.coalesce(Broadcast.completed_at, func.now()))
             )
-            return len(lead_ids)
+            return len(lead_ids), broadcasts.rowcount
 
 
 async def get_funnel_by_bot_id(tg_bot_id: int):
@@ -104,7 +108,7 @@ async def create_lead(
 ):
     async with async_session() as session:
         bot = await session.scalar(
-            select(BotConfig).where(BotConfig.tg_bot_id == tg_bot_id)
+            select(BotConfig).where(BotConfig.tg_bot_id == tg_bot_id).with_for_update(of=BotConfig)
         )
         if not bot:
             logger.warning(f"Бот с tg_bot_id {tg_bot_id} не найден в базе!")

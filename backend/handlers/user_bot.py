@@ -1310,7 +1310,7 @@ async def _broadcast_payment_context(callback: CallbackQuery, bid: str):
         return None
     bot_config = await get_bot_by_tg_id(callback.bot.id)
     funnel = await get_funnel_by_bot_id(callback.bot.id)
-    if not broadcast or not bot_config or not funnel:
+    if not broadcast or broadcast.status == "archived" or not bot_config or broadcast.bot_id != bot_config.id or not funnel:
         return None
     mode = _payment_mode(funnel)
     if mode == "application":

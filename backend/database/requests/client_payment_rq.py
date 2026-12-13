@@ -27,7 +27,8 @@ async def get_client_payment_stats(bot_id: int) -> tuple[int, Decimal]:
             select(
                 func.count(ClientPayment.id),
                 func.coalesce(func.sum(ClientPayment.amount), Decimal("0.00")),
-            ).where(ClientPayment.bot_id == bot_id, ClientPayment.status == "succeeded")
+            ).join(Lead, Lead.id == ClientPayment.lead_id)
+            .where(ClientPayment.bot_id == bot_id, ClientPayment.status == "succeeded", Lead.is_archived.is_(False))
         )
         count, revenue = result.one()
         return int(count or 0), Decimal(revenue or 0)
@@ -44,7 +45,8 @@ async def get_bulk_client_payment_stats(bot_ids: list[int]) -> dict[int, tuple[i
                 func.count(ClientPayment.id),
                 func.coalesce(func.sum(ClientPayment.amount), Decimal("0.00")),
             )
-            .where(ClientPayment.bot_id.in_(bot_ids), ClientPayment.status == "succeeded")
+            .join(Lead, Lead.id == ClientPayment.lead_id)
+            .where(ClientPayment.bot_id.in_(bot_ids), ClientPayment.status == "succeeded", Lead.is_archived.is_(False))
             .group_by(ClientPayment.bot_id)
         )
         stats = {row[0]: (int(row[1] or 0), Decimal(row[2] or 0)) for row in result.all()}
@@ -68,9 +70,11 @@ async def get_chart_data(
                 func.date(ClientPayment.created_at).label("day"),
                 func.count(ClientPayment.id).label("cnt"),
             )
+            .join(Lead, Lead.id == ClientPayment.lead_id)
             .where(
                 ClientPayment.bot_id == bot_id,
                 ClientPayment.status == "succeeded",
+                Lead.is_archived.is_(False),
                 ClientPayment.created_at >= cutoff,
             )
             .group_by(func.date(ClientPayment.created_at))
@@ -86,7 +90,7 @@ async def get_chart_data(
                 func.date(Lead.created_at).label("day"),
                 func.count(Lead.id).label("cnt"),
             )
-            .where(Lead.bot_id == bot_id, Lead.created_at >= cutoff)
+            .where(Lead.bot_id == bot_id, Lead.is_archived.is_(False), Lead.created_at >= cutoff)
             .group_by(func.date(Lead.created_at))
             .order_by(func.date(Lead.created_at))
         )
@@ -228,7 +232,7 @@ async def mark_client_payment_succeeded(
         payment.paid_at = payment.paid_at or datetime.now(timezone.utc)
         lead.current_step_id = "node_success"
         lead.has_purchased = True
-        if newly_paid and payment.tariff_id:
+        if newly_paid and payment.tariff_id and not lead.is_archived:
             try:
                 tariff_uuid = uuid.UUID(str(payment.tariff_id))
                 tariff_item = await session.get(Tariff, tariff_uuid)

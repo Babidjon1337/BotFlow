@@ -106,12 +106,12 @@ export const BotManagement = () => {
       const result = await apiService.resetBotLeads(botId);
       setAppState(prev => ({
         ...prev,
-        bots: prev.bots.map(bot => bot.id === botId ? { ...bot, usersCount: 0 } : bot),
-        activeBot: prev.activeBot?.id === botId ? { ...prev.activeBot, usersCount: 0 } : prev.activeBot,
+        bots: prev.bots.map(bot => bot.id === botId ? { ...bot, usersCount: 0, sales: 0, revenue: 0 } : bot),
+        activeBot: prev.activeBot?.id === botId ? { ...prev.activeBot, usersCount: 0, sales: 0, revenue: 0 } : prev.activeBot,
       }));
       showAlert({
-        title: 'База лидов очищена',
-        message: `Удалено записей: ${result.deletedCount}. Блокировка смены токена сохраняется.`,
+        title: 'CRM очищена',
+        message: `Скрыто лидов: ${result.archivedCount}, рассылок: ${result.archivedBroadcasts}. Статистика продаж сброшена.`,
         type: 'success',
         confirmText: 'Готово',
         cancelText: '',
@@ -310,9 +310,9 @@ export const BotManagement = () => {
                                   onClick={() => {
                                     setOpenMenuId(null);
                                     showConfirm({
-                                      title: "Очистить базу лидов?",
+                                      title: "Очистить CRM бота?",
                                       message:
-                                        "Эта операция удалит всех пользователей. Воронки сохранятся.",
+                                        "Аудитория, статистика оплат, выручка и история рассылок начнутся с нуля. Запланированные рассылки будут остановлены, платежи останутся в учёте.",
                                       type: "warning",
                                       confirmText: "Сбросить",
                                       cancelText: "Отмена",
@@ -321,7 +321,7 @@ export const BotManagement = () => {
                                   }}
                                   className="w-full flex items-center gap-3 px-3 py-2.5 text-left text-[14px] font-medium text-[var(--color-warning)] hover:bg-[var(--color-warning-soft)] rounded-lg transition-colors"
                                 >
-                                  <RefreshCw size={16} /> Сбросить базу
+                                  <RefreshCw size={16} /> Очистить CRM
                                 </button>
                                 <button
                                   role="menuitem"

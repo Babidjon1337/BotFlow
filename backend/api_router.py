@@ -46,7 +46,7 @@ from database.requests.bot_rq import (
     set_media_sync_done,
 )
 from database.requests.user_rq import (
-    archive_leads_by_bot_id,
+    reset_bot_crm,
     get_lead,
     get_leads_by_bot_id,
     update_user_notification_settings,
@@ -943,20 +943,20 @@ async def admin_bot_readiness_endpoint(bot_id: int, request: Request):
 
 @api_router.post("/api/admin/bots/{bot_id}/archive-leads")
 async def archive_admin_bot_leads_endpoint(bot_id: int, request: Request):
-    """Archive a bot's active CRM leads without destroying paid-order history."""
+    """Reset CRM for a bot from administration."""
     admin = await get_current_admin(request)
     bot = await get_bot_by_id(bot_id)
     if not bot:
         raise HTTPException(status_code=404, detail="Бот не найден")
-    archived_count = await archive_leads_by_bot_id(bot.id)
+    archived_count, archived_broadcasts = await reset_bot_crm(bot.id)
     await write_admin_audit_log(
         actor_telegram_id=admin.telegram_id,
         action="bot_leads_archived",
         target_type="bot",
         target_id=bot.id,
-        details={"owner_id": bot.owner_id, "archived_count": archived_count},
+        details={"owner_id": bot.owner_id, "archived_count": archived_count, "archived_broadcasts": archived_broadcasts},
     )
-    return {"status": "ok", "archivedCount": archived_count}
+    return {"status": "ok", "archivedCount": archived_count, "archivedBroadcasts": archived_broadcasts}
 
 
 @api_router.get("/api/admin/payments")
@@ -3497,13 +3497,14 @@ async def submit_checkout_payment(payment_id: str, body: CheckoutPayRequest):
 
 @api_router.delete("/api/bots/{bot_id}/leads")
 async def reset_bot_leads(bot_id: int, request: Request):
-    """Archive CRM leads without resetting history or destroying payments."""
+    """Reset the CRM and bot statistics for its owner."""
     await get_owned_bot(bot_id, request)
-    archived_count = await archive_leads_by_bot_id(bot_id)
+    archived_count, archived_broadcasts = await reset_bot_crm(bot_id)
     return {
         "status": "ok",
         "deletedCount": archived_count,
         "archivedCount": archived_count,
+        "archivedBroadcasts": archived_broadcasts,
     }
 
 
@@ -3650,7 +3651,7 @@ async def get_bot_leads_endpoint(
 @api_router.get("/api/bots/{bot_id}/stats")
 async def get_bot_stats_endpoint(bot_id: int, request: Request):
     await get_owned_bot(bot_id, request)
-    leads, total = await get_leads_by_bot_id(bot_id, limit=10000, include_archived=True)
+    leads, total = await get_leads_by_bot_id(bot_id, limit=10000)
     views = total
     clicks = sum(
         1 for l in leads if l.current_step_id and l.current_step_id != "node_start"
@@ -4002,7 +4003,7 @@ async def refund_client_payment_endpoint(
         if lead:
             lead_telegram_id = lead.telegram_id
 
-        if payment.tariff_id:
+        if payment.tariff_id and lead and not lead.is_archived:
             try:
                 tariff = await session.get(Tariff, UUID(str(payment.tariff_id)))
                 if tariff:
@@ -4361,7 +4362,7 @@ async def list_broadcasts_endpoint(bot_id: int, request: Request):
 async def _get_owned_broadcast(broadcast_id: UUID, request: Request):
     """Загружает рассылку только когда её бот принадлежит пользователю."""
     broadcast = await get_broadcast(broadcast_id)
-    if broadcast is None:
+    if broadcast is None or broadcast.status == "archived":
         raise HTTPException(status_code=404, detail="Рассылка не найдена")
     await get_owned_bot(broadcast.bot_id, request)
     return broadcast

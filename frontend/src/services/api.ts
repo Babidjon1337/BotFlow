@@ -465,7 +465,7 @@ export const apiService = {
   },
 
   async archiveAdminBotLeads(botId: number) {
-    return fetchApi<{ status: "ok"; archivedCount: number }>(
+    return fetchApi<{ status: "ok"; archivedCount: number; archivedBroadcasts: number }>(
       `/api/admin/bots/${botId}/archive-leads`,
       { method: "POST" },
     );
@@ -635,7 +635,7 @@ export const apiService = {
   },
 
   async resetBotLeads(botId: string | number) {
-    return fetchApi<{ status: string; deletedCount: number }>(`/api/bots/${botId}/leads`, {
+    return fetchApi<{ status: string; archivedCount: number; archivedBroadcasts: number }>(`/api/bots/${botId}/leads`, {
       method: "DELETE",
     });
   },
