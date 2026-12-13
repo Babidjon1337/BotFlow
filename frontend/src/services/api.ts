@@ -87,6 +87,7 @@ export interface LeadPaymentDetail {
   billingPeriod?: string;
   autoRenew?: boolean;
   subscriptionStatus?: string | null;
+  canResumeAutoRenew?: boolean;
   deliverables?: Array<{
     id: string;
     type: 'channel' | 'group' | 'file' | 'link';
@@ -1048,6 +1049,12 @@ export const apiService = {
       revokedGrants: number;
       removedFromChats: number;
     }>(`/api/bots/${botId}/leads/${leadId}/access/revoke`, { method: "POST" });
+  },
+  async manageLeadSubscription(botId: string, leadId: string | number, paymentId: string, action: "resume" | "terminate") {
+    return fetchApi<{ status: string; message: string }>(
+      `/api/bots/${botId}/leads/${leadId}/payments/${paymentId}/${action}-subscription`,
+      { method: "POST" },
+    );
   },
 };
 

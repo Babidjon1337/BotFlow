@@ -1606,6 +1606,8 @@ async def _get_lead_active_subscription_cards(
     seen_tariffs = set()
 
     for p in all_subs:
+        if (p.tariff_snapshot or {}).get("subscription_terminated_at"):
+            continue
         tariff_id = p.tariff_id or (p.tariff_snapshot.get("id") if p.tariff_snapshot else None)
         if tariff_id and tariff_id in seen_tariffs:
             continue
@@ -1925,11 +1927,15 @@ async def cb_resume_subscription(callback: CallbackQuery):
         compute_recurring_period_delta,
     )
 
-    updated_payment = await resume_client_payment_subscription(
-        payment_id=payment_id_str,
-        lead_id=lead.id,
-        bot_id=bot_config.id,
-    )
+    try:
+        updated_payment = await resume_client_payment_subscription(
+            payment_id=payment_id_str,
+            lead_id=lead.id,
+            bot_id=bot_config.id,
+        )
+    except ValueError as exc:
+        await callback.answer(str(exc), show_alert=True)
+        return
     if not updated_payment:
         await callback.answer("Подписка не найдена.", show_alert=True)
         return

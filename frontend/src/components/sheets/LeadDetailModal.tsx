@@ -139,7 +139,9 @@ export const LeadDetailModal: React.FC<LeadDetailModalProps> = ({
     .filter((t) => selectedTariffIds.includes(t.id))
     .reduce((sum, t) => sum + Number(t.price || 0), 0);
   const activeGrantsCount = allPayments.reduce(
-    (count, payment) => count + (payment.grants || []).filter((grant) => grant.status !== 'revoked').length,
+    (count, payment) => count + (payment.grants || []).filter(
+      (grant) => grant.status !== 'revoked' && grant.status !== 'revoking',
+    ).length,
     0
   );
 
@@ -188,6 +190,34 @@ export const LeadDetailModal: React.FC<LeadDetailModalProps> = ({
         } catch (err) {
           setToastType?.('error');
           setToastMessage(err instanceof Error ? err.message : 'Не удалось отменить автосписание');
+        } finally {
+          setCancellingPaymentId(null);
+        }
+      },
+    });
+  };
+
+  const manageSubscription = (payment: LeadPaymentDetail, action: 'resume' | 'terminate') => {
+    const resumes = action === 'resume';
+    const label = resumes ? 'Возобновить автопродление' : 'Прекратить подписку';
+    showConfirm({
+      title: `${label}?`,
+      message: resumes
+        ? 'Клиент снова будет оплачивать подписку автоматически. Следующее списание пройдёт по расписанию.'
+        : 'Автопродление остановится, а доступ к чатам и каналам по этому тарифу будет отозван сразу. Оплата останется в истории, деньги не вернутся.',
+      confirmText: label,
+      cancelText: 'Назад',
+      onConfirm: async () => {
+        setCancellingPaymentId(payment.id);
+        try {
+          const result = await apiService.manageLeadSubscription(botId, lead.id, payment.id, action);
+          setToastType(result.status === 'ok' ? 'success' : 'error');
+          setToastMessage(result.message);
+          setDetail(await apiService.getLeadDetail(botId, lead.id));
+          onLeadUpdated?.();
+        } catch (err) {
+          setToastType('error');
+          setToastMessage(err instanceof Error ? err.message : 'Не удалось изменить подписку');
         } finally {
           setCancellingPaymentId(null);
         }
@@ -375,6 +405,8 @@ export const LeadDetailModal: React.FC<LeadDetailModalProps> = ({
                     const isRefunded = p.status === 'refunded';
                     const isSub = p.paymentType === 'subscription' || p.paymentType === 'recurring';
                     const hasAutoRenew = isSub && p.autoRenew !== false;
+                    const terminated = p.subscriptionStatus === 'terminated';
+                    const revokePending = p.grants?.some((grant) => grant.status === 'revoking');
 
                     return (
                       <div
@@ -431,7 +463,7 @@ export const LeadDetailModal: React.FC<LeadDetailModalProps> = ({
                                 hasAutoRenew ? 'text-success' : 'text-fg-tertiary line-through'
                               }`}
                             >
-                              {hasAutoRenew ? '✓ Автосписание активно' : '✕ Автосписание отменено'}
+                              {terminated ? 'Подписка прекращена' : hasAutoRenew ? '✓ Автосписание активно' : 'Автосписание выключено'}
                             </span>
                           )}
                         </div>
@@ -464,13 +496,13 @@ export const LeadDetailModal: React.FC<LeadDetailModalProps> = ({
                               <span
                                 key={g.id}
                                 className={`inline-flex items-center gap-1 text-[10px] px-2 py-0.5 rounded ${
-                                  g.status === 'revoked'
+                                  g.status === 'revoked' || g.status === 'revoking'
                                     ? 'bg-danger-soft text-danger'
                                     : 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400'
                                 }`}
                               >
                                 <ShieldCheck size={11} />
-                                Чат ID {g.chatId}: {g.status === 'revoked' ? 'Доступ отозван' : 'Доступ активен'}
+                                Чат ID {g.chatId}: {g.status === 'revoking' ? 'Отзыв не подтверждён' : g.status === 'revoked' ? 'Доступ отозван' : 'Доступ активен'}
                               </span>
                             ))}
                           </div>
@@ -493,6 +525,20 @@ export const LeadDetailModal: React.FC<LeadDetailModalProps> = ({
                                   <RotateCcw size={12} />
                                 )}
                                 Отменить автосписание
+                              </button>
+                            )}
+                            {isSub && !terminated && !hasAutoRenew && p.canResumeAutoRenew && (
+                              <button type="button" disabled={cancellingPaymentId !== null}
+                                onClick={() => manageSubscription(p, 'resume')}
+                                className="rounded-lg border border-border px-3 py-1.5 text-xs font-semibold hover:bg-muted disabled:opacity-50">
+                                Возобновить автопродление
+                              </button>
+                            )}
+                            {isSub && (!terminated || revokePending) && (
+                              <button type="button" disabled={cancellingPaymentId !== null}
+                                onClick={() => manageSubscription(p, 'terminate')}
+                                className="rounded-lg border border-danger/30 px-3 py-1.5 text-xs font-semibold text-danger hover:bg-danger-soft disabled:opacity-50">
+                                {revokePending ? 'Повторить отзыв доступа' : 'Прекратить без возврата'}
                               </button>
                             )}
                             {p.provider === 'yookassa' && (

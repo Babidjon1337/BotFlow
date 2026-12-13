@@ -10,6 +10,7 @@ from sqlalchemy import and_, delete, func, or_, select, update
 from sqlalchemy.orm import joinedload
 
 from database.models import BotConfig, ClientPayment, Lead, ScheduledTask, Tariff, async_session
+from database.requests.chat_access_rq import compute_recurring_period_delta
 
 
 class ClientPaymentInvariantError(ValueError):
@@ -259,6 +260,8 @@ async def _claim_delivery_state(
             .with_for_update(of=ClientPayment)
         )
         if not payment or payment.status != "succeeded":
+            return None
+        if status_field == "fulfillment_status" and (payment.tariff_snapshot or {}).get("subscription_terminated_at"):
             return None
         status = getattr(payment, status_field)
         retry_at = getattr(payment, retry_field)
@@ -590,8 +593,12 @@ async def cancel_client_payment_subscription(
         return payment
 
 
+class SubscriptionPaymentMethodRequired(ValueError):
+    pass
+
+
 async def resume_client_payment_subscription(
-    payment_id: uuid.UUID | str, lead_id: int, bot_id: int
+    payment_id: uuid.UUID | str, lead_id: int, bot_id: int, *, verified_method_id: str | None = None,
 ) -> ClientPayment | None:
     """Re-enable auto_renew for a client's subscription payment."""
     try:
@@ -613,12 +620,12 @@ async def resume_client_payment_subscription(
         if not payment:
             return None
         snapshot = dict(payment.tariff_snapshot or {})
-        snapshot["auto_renew"] = True
-        snapshot.pop("auto_renew_cancelled_at", None)
-        snapshot["auto_renew_resumed_at"] = datetime.now(timezone.utc).isoformat()
-        payment.tariff_snapshot = snapshot
-        flag_modified(payment, "tariff_snapshot")
-
+        if payment.status != "succeeded" or not {"recurring", "subscription"}.intersection(
+            (snapshot.get("payment_type"), snapshot.get("paymentType"))
+        ):
+            raise ValueError("Возобновить можно только оплаченную подписку.")
+        if snapshot.get("subscription_terminated_at") or snapshot.get("is_recurring_renewal") is True:
+            raise ValueError("Подписка прекращена. Клиенту нужно оформить её заново.")
         from database.models import Subscription
 
         sub = await session.scalar(
@@ -629,8 +636,44 @@ async def resume_client_payment_subscription(
                 Subscription.tariff_id == payment.tariff_id,
             )
             .order_by(Subscription.created_at.desc())
+            .limit(1)
             .with_for_update(of=Subscription)
         )
+        if sub and sub.initial_payment_id != payment.id:
+            raise ValueError("Откройте последнюю подписку клиента на этот тариф.")
+        if sub and sub.status == "terminated":
+            raise ValueError("Подписка прекращена. Клиенту нужно оформить её заново.")
+        if (
+            sub and sub.provider_payment_method_id and sub.status in ("active", "past_due")
+            and (sub.tariff_snapshot or {}).get("auto_renew", True) is not False
+        ):
+            return payment
+        if not sub or not sub.provider_payment_method_id:
+            if not verified_method_id or payment.provider != "yookassa":
+                raise SubscriptionPaymentMethodRequired(
+                    "Нет сохранённого способа оплаты. Клиенту нужно оформить подписку заново."
+                )
+            if not sub:
+                lead = await session.get(Lead, lead_id)
+                period = (
+                    snapshot.get("recurring_period") or snapshot.get("recurringPeriod")
+                    or snapshot.get("billing_period") or snapshot.get("billingPeriod")
+                )
+                paid_at = payment.paid_at or payment.created_at
+                sub = Subscription(
+                    bot_id=bot_id, lead_id=lead_id, user_id=lead.telegram_id,
+                    tariff_id=payment.tariff_id, initial_payment_id=payment.id,
+                    provider=payment.provider, amount=payment.amount, currency=payment.currency,
+                    tariff_snapshot=snapshot, last_charge_at=paid_at,
+                    next_charge_at=paid_at + compute_recurring_period_delta(period),
+                )
+                session.add(sub)
+            sub.provider_payment_method_id = verified_method_id
+        snapshot["auto_renew"] = True
+        snapshot.pop("auto_renew_cancelled_at", None)
+        snapshot["auto_renew_resumed_at"] = datetime.now(timezone.utc).isoformat()
+        payment.tariff_snapshot = snapshot
+        flag_modified(payment, "tariff_snapshot")
         if sub:
             sub_snapshot = dict(sub.tariff_snapshot or {})
             sub_snapshot["auto_renew"] = True
@@ -639,7 +682,10 @@ async def resume_client_payment_subscription(
             sub.tariff_snapshot = sub_snapshot
             sub.status = "active"
             sub.canceled_at = None
-            if sub.next_charge_at and sub.next_charge_at < datetime.now(timezone.utc):
+            sub.retry_count = 0
+            sub.failed_at = None
+            sub.last_error = None
+            if not sub.next_charge_at or sub.next_charge_at <= datetime.now(timezone.utc):
                 sub.next_charge_at = datetime.now(timezone.utc) + compute_recurring_period_delta(
                     sub_snapshot.get("recurring_period")
                     or sub_snapshot.get("recurringPeriod")

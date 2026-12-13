@@ -37,6 +37,9 @@ async def execute_recurring_charge(
     if not subscription:
         return False, "Подписка не найдена"
 
+    if subscription.status == "terminated":
+        return False, "Подписка прекращена."
+
     if subscription.status not in ("active", "past_due") and not manual:
         return False, f"Подписка в статусе '{subscription.status}' не подлежит автосписанию."
 
@@ -99,20 +102,20 @@ async def execute_recurring_charge(
         return False, f"Исключение платежного провайдера: {exc}"
 
     if charge_result.success:
-        _, _, renewal_payment = await mark_payment_attempt_success(
+        _, updated_sub, renewal_payment = await mark_payment_attempt_success(
             attempt.id,
             provider_payment_id=charge_result.provider_payment_id,
         )
 
         # Extend chat access grant if bound to initial payment
-        if subscription.initial_payment_id:
+        if updated_sub.status != "terminated" and subscription.initial_payment_id:
             try:
                 await extend_chat_access_grants_for_payment(subscription.initial_payment_id)
             except Exception as e:
                 logger.warning("Не удалось продлить ChatAccessGrant: %s", e)
 
         # Notify user in client bot
-        if subscription.user_id and bot_config.bot_token_enc:
+        if updated_sub.status != "terminated" and subscription.user_id and bot_config.bot_token_enc:
             try:
                 from aiogram import Bot
                 from aiogram.client.default import DefaultBotProperties

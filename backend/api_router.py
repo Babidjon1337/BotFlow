@@ -3808,13 +3808,16 @@ async def get_lead_detail_endpoint(bot_id: int, lead_id: int, request: Request):
             p_grants = grants_by_payment.get(p.id, [])
             payment_type = snap.get("payment_type") or snap.get("paymentType") or "one_time"
             subscription = subscriptions_by_tariff.get(str(p.tariff_id))
-            auto_renew = snap.get("auto_renew", True)
-            subscription_status = None
-            if payment_type in ("recurring", "subscription") and subscription:
+            terminated = bool(snap.get("subscription_terminated_at"))
+            auto_renew = False
+            subscription_status = "terminated" if terminated else None
+            current_subscription = subscription and subscription.initial_payment_id == p.id
+            if payment_type in ("recurring", "subscription") and current_subscription and not terminated:
                 subscription_status = subscription.status
                 auto_renew = (
                     subscription.status in ("active", "past_due")
                     and (subscription.tariff_snapshot or {}).get("auto_renew", True) is not False
+                    and bool(subscription.provider_payment_method_id)
                 )
             payments_data.append(
                 {
@@ -3832,6 +3835,12 @@ async def get_lead_detail_endpoint(bot_id: int, lead_id: int, request: Request):
                     or snap.get("billingPeriod"),
                     "autoRenew": auto_renew,
                     "subscriptionStatus": subscription_status,
+                    "canResumeAutoRenew": bool(
+                        not terminated and p.status == "succeeded" and (
+                            (current_subscription and subscription.provider_payment_method_id and subscription.status != "terminated")
+                            or ((not subscription or current_subscription) and p.provider == "yookassa" and p.provider_payment_id)
+                        )
+                    ),
                     "deliverables": snap.get("deliverables") or [],
                     "grants": [
                         {
@@ -4115,6 +4124,137 @@ async def cancel_lead_subscription_endpoint(
         raise HTTPException(status_code=400, detail="Этот платёж не является подпиской")
 
     return {"status": "ok", "message": "Автосписание успешно отменено"}
+
+
+@api_router.post("/api/bots/{bot_id}/leads/{lead_id}/payments/{payment_id}/resume-subscription")
+async def resume_lead_subscription_endpoint(bot_id: int, lead_id: int, payment_id: UUID, request: Request):
+    bot = await get_owned_bot(bot_id, request)
+    from database.requests.client_payment_rq import (
+        SubscriptionPaymentMethodRequired, get_client_payment, resume_client_payment_subscription,
+    )
+    from services.payment_webhook import (
+        PaymentProviderUnavailable, PaymentWebhookError, verify_payment_notification,
+    )
+
+    try:
+        try:
+            payment = await resume_client_payment_subscription(payment_id, lead_id, bot.id)
+        except SubscriptionPaymentMethodRequired:
+            order = await get_client_payment(payment_id)
+            if not order or order.provider != "yookassa" or not order.provider_payment_id:
+                raise
+            try:
+                verified = await verify_payment_notification("yookassa", bot, {
+                    "event": "payment.succeeded", "object": {"id": order.provider_payment_id},
+                }, {})
+            except PaymentProviderUnavailable as exc:
+                raise HTTPException(status_code=503, detail="ЮKassa временно недоступна.") from exc
+            except PaymentWebhookError as exc:
+                raise ValueError("ЮKassa не подтвердила исходную оплату подписки.") from exc
+            if not (
+                verified.client_payment_id == order.id and verified.payment_id == order.provider_payment_id
+                and verified.amount == order.amount and verified.currency == order.currency
+                and verified.payment_method_saved and verified.payment_method_id
+            ):
+                raise
+            payment = await resume_client_payment_subscription(
+                payment_id, lead_id, bot.id, verified_method_id=verified.payment_method_id,
+            )
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    if not payment:
+        raise HTTPException(status_code=404, detail="Платёж не найден")
+    return {"status": "ok", "message": "Автопродление возобновлено"}
+
+
+@api_router.post("/api/bots/{bot_id}/leads/{lead_id}/payments/{payment_id}/terminate-subscription")
+async def terminate_lead_subscription_endpoint(bot_id: int, lead_id: int, payment_id: UUID, request: Request):
+    bot = await get_owned_bot(bot_id, request)
+    from database.models import ChatAccessGrant, ClientPayment, Lead, Subscription, async_session
+    from sqlalchemy import or_, select
+
+    now = datetime.now(timezone.utc)
+    async with async_session() as session:
+        payment = await session.scalar(select(ClientPayment).where(
+            ClientPayment.id == payment_id, ClientPayment.lead_id == lead_id, ClientPayment.bot_id == bot.id,
+        ))
+        if not payment:
+            raise HTTPException(status_code=404, detail="Платёж не найден")
+        lead = await session.get(Lead, lead_id)
+        purchase_scope = (
+            ClientPayment.bot_id == bot.id,
+            ClientPayment.lead_id == lead_id,
+            ClientPayment.tariff_id == payment.tariff_id,
+            ClientPayment.status == "succeeded",
+            or_(
+                ClientPayment.tariff_snapshot["payment_type"].astext.in_(("recurring", "subscription")),
+                ClientPayment.tariff_snapshot["paymentType"].astext.in_(("recurring", "subscription")),
+            ),
+        )
+        purchases = list(await session.scalars(
+            select(ClientPayment).where(*purchase_scope).order_by(ClientPayment.id).with_for_update()
+        ))
+        if payment_id not in {purchase.id for purchase in purchases}:
+            raise HTTPException(status_code=409, detail="Прекратить можно только оплаченную подписку")
+        if any(
+            purchase.fulfillment_status == "processing"
+            and purchase.fulfillment_next_retry_at
+            and purchase.fulfillment_next_retry_at > now
+            for purchase in purchases
+        ):
+            raise HTTPException(status_code=409, detail="Бот выдаёт доступ по оплате. Повторите после завершения выдачи.")
+        subscriptions = list(await session.scalars(select(Subscription).where(
+            Subscription.bot_id == bot.id, Subscription.lead_id == lead_id,
+            Subscription.tariff_id == payment.tariff_id,
+        ).with_for_update()))
+        if (payment.tariff_snapshot or {}).get("subscription_terminated_at") and any(
+            sub.status != "terminated" and sub.initial_payment_id != payment_id for sub in subscriptions
+        ):
+            raise HTTPException(status_code=409, detail="У клиента есть новая подписка. Откройте её карточку.")
+
+        for purchase in purchases:
+            snapshot = dict(purchase.tariff_snapshot or {})
+            snapshot.setdefault("subscription_terminated_at", now.isoformat())
+            snapshot["auto_renew"] = False
+            purchase.tariff_snapshot = snapshot
+        for sub in subscriptions:
+            sub.status = "terminated"
+            sub.canceled_at = sub.canceled_at or now
+            sub.next_charge_at = None
+            sub.tariff_snapshot = {**(sub.tariff_snapshot or {}), "auto_renew": False}
+
+        purchase_ids = [purchase.id for purchase in purchases]
+        grants = list(await session.scalars(select(ChatAccessGrant).where(
+            ChatAccessGrant.client_payment_id.in_(purchase_ids),
+            ChatAccessGrant.status.in_(("active", "issued", "revoking")),
+        ).with_for_update()))
+        for grant in grants:
+            grant.status = "revoking"
+        chat_ids = {grant.chat_id for grant in grants}
+        protected_chats = set(await session.scalars(select(ChatAccessGrant.chat_id).where(
+            ChatAccessGrant.bot_id == bot.id, ChatAccessGrant.lead_id == lead_id,
+            ChatAccessGrant.chat_id.in_(chat_ids),
+            ChatAccessGrant.client_payment_id.notin_(purchase_ids),
+            ChatAccessGrant.status.in_(("active", "issued")),
+            or_(ChatAccessGrant.expires_at.is_(None), ChatAccessGrant.expires_at > now),
+        ))) if chat_ids else set()
+        telegram_id = lead.telegram_id if lead else None
+        await session.commit()
+
+    from services.subscription_access import revoke_subscription_chat_access
+
+    removed, pending = await revoke_subscription_chat_access(
+        bot.bot_token_enc, telegram_id, grants, protected_chats,
+        getattr(request.app.state, "session", None),
+    )
+    return {
+        "status": "partial" if pending else "ok",
+        "message": (
+            "Подписка прекращена. Telegram не подтвердил отзыв части доступов. Проверьте права бота и повторите отзыв."
+            if pending else "Подписка прекращена, доступ отозван. Оплата сохранена."
+        ),
+        "removedFromChats": removed,
+    }
 
 
 @api_router.post("/api/bots/{bot_id}/broadcasts", response_model=BroadcastApiResponse)

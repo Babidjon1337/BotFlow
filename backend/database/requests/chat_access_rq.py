@@ -156,8 +156,8 @@ async def extend_chat_access_grants_for_payment(
     from sqlalchemy.orm.attributes import flag_modified
 
     async with async_session() as session:
-        payment = await session.get(ClientPayment, normalized_id)
-        if not payment:
+        payment = await session.get(ClientPayment, normalized_id, with_for_update=True)
+        if not payment or (payment.tariff_snapshot or {}).get("subscription_terminated_at"):
             return []
 
         if period_delta is None:
@@ -186,7 +186,7 @@ async def extend_chat_access_grants_for_payment(
 
         if isinstance(payment.tariff_snapshot, dict):
             snapshot = dict(payment.tariff_snapshot)
-            snapshot["auto_renew"] = True
+            snapshot.setdefault("auto_renew", True)
             payment.tariff_snapshot = snapshot
             flag_modified(payment, "tariff_snapshot")
 

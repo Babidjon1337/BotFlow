@@ -192,6 +192,9 @@ async def create_payment_attempt(
 ) -> PaymentAttempt:
     """Create a pending payment attempt record with unique idempotency key."""
     async with async_session() as session:
+        sub = await session.get(Subscription, subscription_id, with_for_update=True)
+        if not sub or sub.status == "terminated":
+            raise ValueError("Подписка прекращена.")
         attempt = PaymentAttempt(
             subscription_id=subscription_id,
             provider=provider,
@@ -225,7 +228,7 @@ async def mark_payment_attempt_success(
         )
         if not attempt:
             raise ValueError(f"PaymentAttempt {attempt_id} not found")
-        sub = await session.get(Subscription, attempt.subscription_id)
+        sub = await session.get(Subscription, attempt.subscription_id, with_for_update=True)
         if not sub:
             raise ValueError(f"Subscription {attempt.subscription_id} not found")
 
@@ -280,7 +283,7 @@ async def mark_payment_attempt_success(
         if provider_payment_id:
             attempt.provider_payment_id = provider_payment_id
 
-        if not already_succeeded:
+        if not already_succeeded and sub.status not in ("canceled", "terminated"):
             period = (
                 sub.tariff_snapshot.get("recurring_period")
                 or sub.tariff_snapshot.get("recurringPeriod")
@@ -313,13 +316,19 @@ async def mark_payment_attempt_failed(
         attempt = await session.get(PaymentAttempt, attempt_id)
         if not attempt:
             raise ValueError(f"PaymentAttempt {attempt_id} not found")
-        sub = await session.get(Subscription, attempt.subscription_id)
+        sub = await session.get(Subscription, attempt.subscription_id, with_for_update=True)
         if not sub:
             raise ValueError(f"Subscription {attempt.subscription_id} not found")
 
         attempt.status = "failed"
         attempt.error_code = error_code
         attempt.error_message = error_message
+
+        if sub.status in ("canceled", "terminated"):
+            await session.commit()
+            await session.refresh(attempt)
+            await session.refresh(sub)
+            return attempt, sub
 
         sub.retry_count += 1
         sub.last_error = f"{error_code}: {error_message}" if error_code else error_message

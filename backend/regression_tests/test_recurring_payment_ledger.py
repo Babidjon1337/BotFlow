@@ -21,7 +21,8 @@ from services.payment_fulfillment import _notify_owner
 
 
 @pytest.mark.anyio
-async def test_successful_recurring_attempt_creates_idempotent_payment_record(monkeypatch):
+@pytest.mark.parametrize("subscription_status", ["past_due", "terminated"])
+async def test_successful_recurring_attempt_creates_idempotent_payment_record(monkeypatch, subscription_status):
     attempt_id = uuid.uuid4()
     subscription_id = uuid.uuid4()
     attempt = SimpleNamespace(
@@ -42,9 +43,9 @@ async def test_successful_recurring_attempt_creates_idempotent_payment_record(mo
         tariff_snapshot={"name": "Вип", "payment_type": "recurring", "recurring_period": "1_day"},
         provider="yookassa",
         last_charge_at=None,
-        next_charge_at=datetime.now(timezone.utc),
+        next_charge_at=None if subscription_status == "terminated" else datetime.now(timezone.utc),
         retry_count=1,
-        status="past_due",
+        status=subscription_status,
         last_error="old error",
     )
 
@@ -65,7 +66,7 @@ async def test_successful_recurring_attempt_creates_idempotent_payment_record(mo
                 return attempt
             return self.ledger
 
-        async def get(self, model, key):
+        async def get(self, model, key, *, with_for_update=False):
             return attempt if model is PaymentAttempt else subscription
 
         def add(self, row):
@@ -92,6 +93,9 @@ async def test_successful_recurring_attempt_creates_idempotent_payment_record(mo
         expected_currency="RUB",
     )
     first_next_charge = subscription.next_charge_at
+    if subscription_status == "terminated":
+        assert subscription.status == "terminated"
+        assert first_next_charge is None
 
     assert isinstance(payment, ClientPayment)
     assert payment.status == "succeeded"
