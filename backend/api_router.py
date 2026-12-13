@@ -3746,6 +3746,20 @@ async def list_audience_endpoint(
     }
 
 
+def _can_hide_subscription_purchase(payment, subscription, grants) -> bool:
+    snapshot = payment.tariff_snapshot or {}
+    if not any(snapshot.get(key) in ("recurring", "subscription") for key in ("payment_type", "paymentType")):
+        return False
+    if snapshot.get("is_recurring_renewal") is True or any(grant.status == "revoking" for grant in grants):
+        return False
+    if subscription and subscription.status in ("active", "past_due"):
+        return False
+    return payment.status == "refunded" or (
+        payment.status == "succeeded"
+        and (snapshot.get("auto_renew") is False or subscription is not None)
+    )
+
+
 @api_router.get("/api/bots/{bot_id}/leads/{lead_id}")
 async def get_lead_detail_endpoint(bot_id: int, lead_id: int, request: Request):
     """Детальная карточка клиента: профиль, купленные тарифы, история оплат и права доступа."""
@@ -3792,8 +3806,10 @@ async def get_lead_detail_endpoint(bot_id: int, lead_id: int, request: Request):
             )
         )
         subscriptions_by_tariff = {}
+        subscriptions_by_payment = {}
         for subscription in subscriptions:
             subscriptions_by_tariff.setdefault(str(subscription.tariff_id), subscription)
+            subscriptions_by_payment.setdefault(subscription.initial_payment_id, subscription)
 
         total_paid = sum(
             float(p.amount) for p in payments if p.status == "succeeded"
@@ -3835,6 +3851,10 @@ async def get_lead_detail_endpoint(bot_id: int, lead_id: int, request: Request):
                     or snap.get("billingPeriod"),
                     "autoRenew": auto_renew,
                     "subscriptionStatus": subscription_status,
+                    "hiddenFromPurchaseHistory": bool(snap.get("hidden_from_purchase_history_at")),
+                    "canHidePurchase": _can_hide_subscription_purchase(
+                        p, subscriptions_by_payment.get(p.id), p_grants,
+                    ),
                     "canResumeAutoRenew": bool(
                         not terminated and p.status == "succeeded" and (
                             (current_subscription and subscription.provider_payment_method_id and subscription.status != "terminated")
@@ -4124,6 +4144,34 @@ async def cancel_lead_subscription_endpoint(
         raise HTTPException(status_code=400, detail="Этот платёж не является подпиской")
 
     return {"status": "ok", "message": "Автосписание успешно отменено"}
+
+
+@api_router.post("/api/bots/{bot_id}/leads/{lead_id}/payments/{payment_id}/hide-subscription-purchase")
+async def hide_lead_subscription_purchase(bot_id: int, lead_id: int, payment_id: UUID, request: Request):
+    bot = await get_owned_bot(bot_id, request)
+    from database.models import ChatAccessGrant, ClientPayment, Subscription, async_session
+    from sqlalchemy import select
+
+    async with async_session() as session:
+        payment = await session.scalar(select(ClientPayment).where(
+            ClientPayment.id == payment_id, ClientPayment.bot_id == bot.id, ClientPayment.lead_id == lead_id,
+        ).with_for_update(of=ClientPayment))
+        if not payment:
+            raise HTTPException(status_code=404, detail="Покупка не найдена")
+        subscription = await session.scalar(select(Subscription).where(
+            Subscription.initial_payment_id == payment.id,
+            Subscription.bot_id == bot.id, Subscription.lead_id == lead_id,
+        ).order_by(Subscription.created_at.desc()).limit(1).with_for_update(of=Subscription))
+        grants = list(await session.scalars(select(ChatAccessGrant).where(
+            ChatAccessGrant.client_payment_id == payment.id,
+        )))
+        if not _can_hide_subscription_purchase(payment, subscription, grants):
+            raise HTTPException(status_code=409, detail="Можно скрыть только прошлую подписку с завершённым управлением доступом.")
+        snapshot = dict(payment.tariff_snapshot or {})
+        snapshot.setdefault("hidden_from_purchase_history_at", datetime.now(timezone.utc).isoformat())
+        payment.tariff_snapshot = snapshot
+        await session.commit()
+    return {"status": "ok", "message": "Старая подписка скрыта из карточки клиента"}
 
 
 @api_router.post("/api/bots/{bot_id}/leads/{lead_id}/payments/{payment_id}/resume-subscription")

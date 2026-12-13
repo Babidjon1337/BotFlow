@@ -88,6 +88,8 @@ export interface LeadPaymentDetail {
   autoRenew?: boolean;
   subscriptionStatus?: string | null;
   canResumeAutoRenew?: boolean;
+  hiddenFromPurchaseHistory?: boolean;
+  canHidePurchase?: boolean;
   deliverables?: Array<{
     id: string;
     type: 'channel' | 'group' | 'file' | 'link';
@@ -1050,9 +1052,10 @@ export const apiService = {
       removedFromChats: number;
     }>(`/api/bots/${botId}/leads/${leadId}/access/revoke`, { method: "POST" });
   },
-  async manageLeadSubscription(botId: string, leadId: string | number, paymentId: string, action: "resume" | "terminate") {
+  async manageLeadSubscription(botId: string, leadId: string | number, paymentId: string, action: "resume" | "terminate" | "hide") {
+    const operation = action === "hide" ? "hide-subscription-purchase" : `${action}-subscription`;
     return fetchApi<{ status: string; message: string }>(
-      `/api/bots/${botId}/leads/${leadId}/payments/${paymentId}/${action}-subscription`,
+      `/api/bots/${botId}/leads/${leadId}/payments/${paymentId}/${operation}`,
       { method: "POST" },
     );
   },

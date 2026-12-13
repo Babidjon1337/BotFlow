@@ -132,7 +132,9 @@ export const LeadDetailModal: React.FC<LeadDetailModalProps> = ({
   const allPayments = detail?.payments || [];
   // Show ONLY actual purchases/refunds — exclude all pending/abandoned checkouts
   const succeededPayments = allPayments.filter((p) => p.status === 'succeeded');
-  const purchasedPayments = allPayments.filter((p) => p.status === 'succeeded' || p.status === 'refunded');
+  const purchasedPayments = allPayments.filter(
+    (p) => !p.hiddenFromPurchaseHistory && (p.status === 'succeeded' || p.status === 'refunded'),
+  );
   const totalPaidSum = detail?.lead?.totalPaid ?? succeededPayments.reduce((sum, p) => sum + p.amount, 0);
 
   const selectedTotal = availableTariffs
@@ -197,12 +199,15 @@ export const LeadDetailModal: React.FC<LeadDetailModalProps> = ({
     });
   };
 
-  const manageSubscription = (payment: LeadPaymentDetail, action: 'resume' | 'terminate') => {
+  const manageSubscription = (payment: LeadPaymentDetail, action: 'resume' | 'terminate' | 'hide') => {
     const resumes = action === 'resume';
-    const label = resumes ? 'Возобновить автопродление' : 'Прекратить подписку';
+    const hides = action === 'hide';
+    const label = hides ? 'Скрыть из истории' : resumes ? 'Возобновить автопродление' : 'Прекратить подписку';
     showConfirm({
       title: `${label}?`,
-      message: resumes
+      message: hides
+        ? 'Старая подписка исчезнет из списка купленных тарифов. Оплата останется в учёте, доступ клиента не изменится.'
+        : resumes
         ? 'Клиент снова будет оплачивать подписку автоматически. Следующее списание пройдёт по расписанию.'
         : 'Автопродление остановится, а доступ к чатам и каналам по этому тарифу будет отозван сразу. Оплата останется в истории, деньги не вернутся.',
       confirmText: label,
@@ -556,6 +561,15 @@ export const LeadDetailModal: React.FC<LeadDetailModalProps> = ({
                                 Вернуть деньги
                               </button>
                             )}
+                          </div>
+                        )}
+                        {p.canHidePurchase && (
+                          <div className="mt-2 flex justify-end">
+                            <button type="button" disabled={cancellingPaymentId !== null}
+                              onClick={() => manageSubscription(p, 'hide')}
+                              className="rounded-lg px-3 py-1.5 text-xs font-semibold text-fg-secondary hover:bg-muted disabled:opacity-50">
+                              Скрыть из истории
+                            </button>
                           </div>
                         )}
                       </div>

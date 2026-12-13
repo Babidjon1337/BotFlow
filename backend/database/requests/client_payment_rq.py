@@ -671,6 +671,7 @@ async def resume_client_payment_subscription(
             sub.provider_payment_method_id = verified_method_id
         snapshot["auto_renew"] = True
         snapshot.pop("auto_renew_cancelled_at", None)
+        snapshot.pop("hidden_from_purchase_history_at", None)
         snapshot["auto_renew_resumed_at"] = datetime.now(timezone.utc).isoformat()
         payment.tariff_snapshot = snapshot
         flag_modified(payment, "tariff_snapshot")
