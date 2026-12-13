@@ -77,6 +77,7 @@ export interface BotConfig {
   /** Per-bot подписка (R3): null — подписки на бота нет (черновик/legacy/бесплатный). */
   subscriptionStatus?: string | null;
   subscriptionEndsAt?: string | null;
+  subscriptionRetryAt?: string | null;
   subscriptionAmountRub?: number | null;
   subscriptionAutoRenew?: boolean | null;
   sales?: number;

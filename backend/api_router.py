@@ -152,6 +152,7 @@ from services.entitlements import (
     is_user_vip,
 )
 from services.funnel_readiness import evaluate_funnel_readiness, format_readiness_errors
+from services.billing_cards import cards, card_id, card_list, save_cards, add_primary, valid_email
 from services.bot_lifecycle import BotLifecycleService
 from services.bot_entitlement import BotEntitlementService
 from services.bot_pricing import (
@@ -330,7 +331,7 @@ async def _toggle_client_bot(
             has_unconfigured_payments = True
 
         is_vip = is_pro_active(bot.owner)
-        if is_vip or allow_admin_entitlement_bypass:
+        if is_vip or allow_admin_entitlement_bypass or bot.has_lifetime_license:
             # VIP owners and platform admins can publish any bot without per-bot payment
             pass
         elif dedicated_subscription is not None:
@@ -349,11 +350,6 @@ async def _toggle_client_bot(
                         detail="Чтобы запустить этого бота, оплатите его подписку или используйте бесплатный доступ.",
                     )
                 bot = await assign_lifetime_license(bot.id) or bot
-            for owner_bot in owner_bots:
-                if owner_bot.id != bot.id and owner_bot.status == "active":
-                    await set_bot_lifecycle_state(
-                        owner_bot.id, "paused", "subscription"
-                    )
 
     try:
         if new_status == "active":
@@ -1277,6 +1273,26 @@ async def deactivate_access_link_endpoint(link_id: UUID, request: Request):
     return {"status": "ok"}
 
 
+async def _receipt_owner(user, email):
+    email = (email or "").strip().lower()
+    if not valid_email(email):
+        raise HTTPException(422, "Укажите корректный email для чеков.")
+    if email != user.email or not user.email_receipts_enabled:
+        user = await update_user_notification_settings(
+            user.id, email=email, email_receipts_enabled=True,
+            email_billing_notifications_enabled=user.email_billing_notifications_enabled,
+        )
+    return user
+
+
+async def _check_purchase(bot, user):
+    if bot.owner_id != user.id or bot.has_lifetime_license or is_pro_active(user):
+        raise HTTPException(409, "Проверьте владельца и действующий доступ бота.")
+    ready, reasons = await _readiness_for_bot(bot)
+    if not ready or not bot.bot_token_enc:
+        raise HTTPException(409, format_readiness_errors(reasons) or "Подключите Telegram перед оплатой.")
+
+
 @api_router.post("/api/billing/checkout", response_model=BillingCheckoutResponse)
 async def create_billing_checkout(request: Request, body: BillingCheckoutRequest):
     if not body.offer_accepted:
@@ -1288,33 +1304,26 @@ async def create_billing_checkout(request: Request, body: BillingCheckoutRequest
         )
     current_user = await get_current_user(request)
     user = await create_user_if_not_exists(telegram_id=current_user.telegram_id)
-    checkout_email = body.email.strip().lower() if body.email is not None else user.email
-    if checkout_email and ("@" not in checkout_email or len(checkout_email) > 320):
-        raise HTTPException(status_code=422, detail="Введите корректный email.")
-    if body.email and checkout_email != user.email:
-        user = (
-            await update_user_notification_settings(
-                user.id,
-                email=checkout_email,
-                email_receipts_enabled=user.email_receipts_enabled,
-                email_billing_notifications_enabled=user.email_billing_notifications_enabled,
-            )
-            or user
-        )
+    if not body.bot_id:
+        raise HTTPException(422, "Выберите бота для оплаты.")
+    user = await _receipt_owner(user, body.email)
     try:
         # Итог берём из серверного квоута бота: база 990 ₽ + доплаты за функционал.
         quote_total_rub: int | None = None
         bot_id: int | None = None
         if body.bot_id:
             bot = await get_owned_bot(int(body.bot_id), request)
+            await _check_purchase(bot, user)
             bot_id = bot.id
             scenario_type = getattr(bot, "scenario_type", None) or BASE_SCENARIO_TYPE
             quote = bot_pricing_service.quote(scenario_type, {"telegram"})
             quote_total_rub = quote.total_minor // 100
+        if body.confirmed_amount_rub != quote_total_rub:
+            raise HTTPException(409, "Стоимость изменилась. Обновите страницу.")
         checkout = await create_checkout(
             user.id,
             body.product,
-            receipt_email=checkout_email if user.email_receipts_enabled else None,
+            receipt_email=user.email, auto_renew=body.auto_renew,
             amount_rub=quote_total_rub,
             bot_id=bot_id,
             offer_accepted=body.offer_accepted,
@@ -1333,12 +1342,12 @@ async def update_notification_settings(
     current_user = await get_current_user(request)
     user = await create_user_if_not_exists(telegram_id=current_user.telegram_id)
     email = body.email.strip().lower() if body.email else None
-    if email and ("@" not in email or len(email) > 320):
+    if not valid_email(email):
         raise HTTPException(status_code=422, detail="Введите корректный email.")
     updated = await update_user_notification_settings(
         user.id,
         email=email,
-        email_receipts_enabled=body.email_receipts_enabled,
+        email_receipts_enabled=True,
         email_billing_notifications_enabled=body.email_billing_notifications_enabled,
     )
     return _user_payload(updated or user, current_user.telegram_id)
@@ -1363,7 +1372,20 @@ async def billing_catalog(request: Request):
 async def billing_status(request: Request):
     current_user = await get_current_user(request)
     user = await create_user_if_not_exists(telegram_id=current_user.telegram_id)
-    return _user_payload(user, current_user.telegram_id)
+    from database.models import SaasPayment, BotConfig, async_session
+    from sqlalchemy import select, or_
+    async with async_session() as session:
+        orders = (await session.execute(select(SaasPayment, BotConfig.display_name)
+            .outerjoin(BotConfig, BotConfig.id == SaasPayment.bot_id)
+            .where(SaasPayment.user_id == user.id, or_(
+                SaasPayment.status != "pending", SaasPayment.yookassa_payment_id.is_not(None),
+                SaasPayment.request_enc.is_not(None),
+                SaasPayment.created_at > datetime.now(timezone.utc) - timedelta(minutes=5)))
+            .order_by(SaasPayment.created_at.desc()).limit(50))).all()
+    return {**_user_payload(user, current_user.telegram_id), "cards": card_list(user),
+            "payments": [{"id": str(p.id), "name": name or "BotFlow", "amount": int(p.amount),
+                          "date": (p.paid_at or p.created_at).isoformat(), "status": p.status,
+                          "renewal": bool(p.attempt), "botId": p.bot_id, "url": p.confirmation_url} for p, name in orders]}
 
 
 @api_router.post("/api/billing/payment-method/setup")
@@ -1414,41 +1436,38 @@ async def confirm_payment_method_setup(request: Request, body: dict):
             shop_id, secret_key = _credentials()
             async with httpx.AsyncClient(timeout=10.0) as client:
                 response = await client.get(
-                    f"https://api.yookassa.ru/v3/payments/{setup.yookassa_payment_id}",
+                    f"https://api.yookassa.ru/v3/payment_methods/{setup.yookassa_payment_id}",
                     auth=(shop_id, secret_key),
                 )
         except (httpx.HTTPError, BillingError) as exc:
             raise HTTPException(status_code=503, detail="Не удалось проверить привязку в YooKassa.") from exc
         if response.status_code != 200:
             raise HTTPException(status_code=503, detail="YooKassa пока не подтвердила привязку.")
-        payment = response.json()
-        method = payment.get("payment_method") or {}
-        if payment.get("status") != "succeeded" or method.get("saved") is not True or not method.get("id"):
-            if payment.get("status") == "canceled":
+        method = response.json()
+        if (method.get("status") != "active" or method.get("saved") is not True
+                or method.get("id") != setup.yookassa_payment_id or method.get("type") != "bank_card"):
+            if method.get("status") == "inactive":
                 setup.status = "failed"
                 await session.commit()
                 raise HTTPException(status_code=400, detail="Привязка карты отменена в YooKassa.")
             raise HTTPException(status_code=409, detail="Привязка ещё не завершена. Вернитесь после подтверждения YooKassa.")
         db_user = await session.get(User, user.id, with_for_update=True)
-        db_user.subscription_payment_method_enc = crypto.encrypt(str(method["id"]))
-        db_user.subscription_payment_method_title = method.get("title") or "Карта YooKassa"
-        db_user.subscription_recurring_consent_at = setup.consent_at
-        setup.provider_payment_method_id = str(method["id"])
+        add_primary(db_user, crypto.encrypt(method["id"]), method.get("title"))
+        setup.yookassa_payment_id = None
+        setup.provider_payment_method_id = None
         setup.status = "active"
         await session.execute(update(PaymentMethodSetup).where(
             PaymentMethodSetup.user_id == user.id,
             PaymentMethodSetup.id != setup.id,
             PaymentMethodSetup.status == "pending",
         ).values(status="failed"))
-        # Автосписание включается только для оплаченных, ещё действующих ботов.
-        from database.models import BotSubscription, BotConfig
         await session.commit()
         await session.refresh(db_user)
         return _user_payload(db_user, current_user.telegram_id)
 
 
 @api_router.post("/api/billing/payment-method/remove")
-async def remove_payment_method(request: Request):
+async def remove_payment_method(request: Request, body: dict):
     from database.models import BotSubscription, BotConfig, PaymentMethodSetup, User, async_session
     from sqlalchemy import select, update
 
@@ -1456,8 +1475,23 @@ async def remove_payment_method(request: Request):
     user = await create_user_if_not_exists(telegram_id=current_user.telegram_id)
     async with async_session() as session:
         db_user = await session.get(User, user.id, with_for_update=True)
-        db_user.subscription_payment_method_enc = None
-        db_user.subscription_payment_method_title = None
+        items = cards(db_user)
+        selected = next((c for c in items if card_id(c) == body.get("cardId")), None)
+        if selected is None:
+            raise HTTPException(409, "Обновите список карт.")
+        if selected == items[0] and len(items) > 1 and body.get("primary") is not True:
+            raise HTTPException(409, "Сначала выберите другую основную карту.")
+        items.remove(selected)
+        if body.get("primary") is True:
+            items.insert(0, selected)
+        save_cards(db_user, items)
+        if items:
+            await session.commit()
+            return _user_payload(db_user, current_user.telegram_id)
+        from database.models import SaasPayment
+        await session.execute(update(SaasPayment).where(
+            SaasPayment.user_id == user.id, SaasPayment.status == "pending"
+        ).values(renewal_disabled_at=datetime.now(timezone.utc)))
         db_user.subscription_recurring_consent_at = None
         db_user.subscription_auto_renew = False
         db_user.subscription_next_retry_at = None
@@ -1497,17 +1531,20 @@ async def activate_bot_with_saved_card(request: Request, body: BillingActivateBo
         raise HTTPException(status_code=409, detail={"message": "Цена изменилась. Проверьте сумму и подтвердите ещё раз.", "amountRub": amount})
     if not user.subscription_payment_method_enc:
         raise HTTPException(status_code=409, detail="Сначала оплатите первый период через YooKassa или привяжите карту.")
-    from database.requests.billing_rq import has_pending_saas_payment
-    if await has_pending_saas_payment(user.id, bot.id):
-        raise HTTPException(status_code=409, detail="Платёж уже обрабатывается. Обновите страницу через минуту.")
+    await _check_purchase(bot, user)
+    if body.card_id != card_id(cards(user)[0]):
+        raise HTTPException(409, "Карта изменилась. Обновите страницу.")
+    user = await _receipt_owner(user, body.email)
+    if not cards(user) or body.card_id != card_id(cards(user)[0]):
+        raise HTTPException(409, "Карта изменилась. Обновите страницу.")
     try:
         paid, _ = await create_recurring_payment(
-            user, amount_rub=amount, bot_id=bot.id, attempt=0, offer_accepted=True
+            user, amount_rub=amount, bot_id=bot.id, attempt=0, offer_accepted=True, auto_renew=body.auto_renew
         )
     except BillingError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     if not paid:
-        return {"status": "payment_pending", "message": "Платёж обрабатывается. После подтверждения вернитесь и нажмите «Запустить» ещё раз."}
+        return {"status": "payment_pending", "message": "После подтверждения оплаты бот запустится автоматически."}
     refreshed_bot = await get_owned_bot(bot.id, request)
     return await _toggle_client_bot(refreshed_bot, request, action="start", allow_admin_entitlement_bypass=False)
 
@@ -1529,10 +1566,17 @@ async def toggle_billing_auto_renew(request: Request, body: BillingAutoRenewRequ
     current_user = await get_current_user(request)
     user = await create_user_if_not_exists(telegram_id=current_user.telegram_id)
     if body and body.bot_id:
-        await get_owned_bot(int(body.bot_id), request)
+        bot = await get_owned_bot(int(body.bot_id), request)
+        sub = await get_bot_subscription(bot.id)
+        if bot.owner_id != user.id or not sub:
+            raise HTTPException(403, "Подписка недоступна.")
+        if body.enabled and (not valid_email(user.email) or sub.status != "active"
+                             or not sub.ends_at or sub.ends_at <= datetime.now(timezone.utc)):
+            raise HTTPException(409, "Сохраните email и оплатите действующий период.")
         if body.enabled and not user.subscription_payment_method_enc:
             raise HTTPException(status_code=409, detail="Сначала привяжите карту для автосписаний.")
-        await set_bot_subscription_auto_renew(int(body.bot_id), body.enabled)
+        if not await set_bot_subscription_auto_renew(int(body.bot_id), body.enabled):
+            raise HTTPException(409, "Не удалось изменить продление. Проверьте срок и стоимость подписки.")
     else:
         if not body.enabled:
             user = await cancel_subscription_auto_renew(user.id) or user
@@ -1618,6 +1662,8 @@ async def list_bots(request: Request):
             )
             resp.subscription_amount_rub = subscription.amount_rub
             resp.subscription_auto_renew = subscription.auto_renew
+            resp.subscription_retry_at = (subscription.next_retry_at.isoformat()
+                                          if subscription.retry_count and subscription.next_retry_at else None)
         bots_resp.append(resp)
 
     return {"bots": [b.model_dump(by_alias=True) for b in bots_resp]}
@@ -1638,24 +1684,6 @@ async def create_bot(request: Request, body: BotCreateApiRequest):
         target_owner = owner_candidate
 
     user_bots = await get_user_bots(owner_id=target_owner.id)
-    is_vip, _, _ = is_user_vip(target_owner)
-    if not is_vip and not is_admin:
-        allowed_slots = max(1, getattr(user, "lifetime_slots", 0) or 0)
-        active_paid_count = 0
-        for b in user_bots:
-            sub = await get_bot_subscription(b.id)
-            if (
-                sub
-                and sub.status == "active"
-                and (sub.ends_at is None or sub.ends_at > datetime.now(timezone.utc))
-            ):
-                active_paid_count += 1
-        if len(user_bots) >= allowed_slots + active_paid_count:
-            raise HTTPException(
-                status_code=403,
-                detail=f"Достигнут лимит ботов ({len(user_bots)} из {allowed_slots + active_paid_count}). Оплатите подписку или используйте специальную ссылку для создания нового бота.",
-            )
-
     if not body.display_name or not body.display_name.strip():
         bot_count = len(user_bots)
         body.display_name = "Мой бот" if bot_count == 0 else f"Мой бот {bot_count + 1}"
@@ -1721,7 +1749,7 @@ async def create_bot(request: Request, body: BotCreateApiRequest):
     available_slots = (getattr(target_owner, "lifetime_slots", 0) or 0) - sum(
         1 for b in user_bots if getattr(b, "has_lifetime_license", False)
     )
-    if available_slots > 0 and not is_vip and getattr(bot, "id", None):
+    if available_slots > 0 and not is_pro_active(target_owner) and getattr(bot, "id", None):
         await apply_available_free_slot_to_bot(target_owner.telegram_id, bot.id)
     if not body.token:
         resp = BotApiResponse.from_orm_bot(bot, TG_WEBHOOK_URL, WEBHOOK_URL)

@@ -20,7 +20,7 @@ export const Profile = () => {
   const { appState, theme, toggleTheme, setActiveTab, isAdmin, setAppState } = useAppState();
   const [notificationsOpen, setNotificationsOpen] = useState(false);
   const [email, setEmail] = useState(appState.userEmail || "");
-  const [receiptsEnabled, setReceiptsEnabled] = useState(appState.emailReceiptsEnabled !== false);
+
   const [isSavingNotifications, setIsSavingNotifications] = useState(false);
   const [notificationError, setNotificationError] = useState<string | null>(null);
   const telegramUser = (window as Window & { Telegram?: { WebApp?: { initDataUnsafe?: { user?: { first_name?: string; username?: string; photo_url?: string } }; HapticFeedback?: { impactOccurred: (style: string) => void } } } }).Telegram?.WebApp?.initDataUnsafe?.user;
@@ -40,7 +40,7 @@ export const Profile = () => {
       const { apiService } = await import("../../services/api");
       const saved = await apiService.updateNotificationSettings({
         email: email.trim() || undefined,
-        emailReceiptsEnabled: receiptsEnabled,
+        emailReceiptsEnabled: true,
         emailBillingNotificationsEnabled: appState.emailBillingNotificationsEnabled !== false,
       });
       setAppState((prev) => ({
@@ -420,25 +420,6 @@ export const Profile = () => {
                     <p className="mt-1 text-[11px] text-[var(--color-foreground-secondary)]">
                       Фискальные чеки высылаются после каждой подтверждённой оплаты подписки.
                     </p>
-                  </div>
-
-                  <div className="flex items-center justify-between gap-4 rounded-xl border border-[var(--color-border)] bg-[var(--color-surface-2)] px-4 py-3">
-                    <span className="min-w-0">
-                      <span className="block text-xs font-bold text-[var(--color-foreground)]">Чеки на email</span>
-                      <span className="block text-[11px] text-[var(--color-foreground-secondary)]">Дублировать фискальный чек на почту при оплате</span>
-                    </span>
-                    <button
-                      type="button"
-                      role="switch"
-                      aria-checked={receiptsEnabled}
-                      onClick={() => setReceiptsEnabled((v) => !v)}
-                      className={`relative h-6 w-11 shrink-0 rounded-full transition-colors ${receiptsEnabled ? "bg-[var(--color-primary)]" : "bg-[var(--color-border-strong)]"}`}
-                    >
-                      <span
-                        className={`absolute top-0.5 size-5 rounded-full bg-white shadow transition-all ${receiptsEnabled ? "left-[22px]" : "left-0.5"}`}
-                        aria-hidden="true"
-                      />
-                    </button>
                   </div>
 
                   {notificationError && <p className="text-xs font-medium text-[var(--color-danger)]">{notificationError}</p>}

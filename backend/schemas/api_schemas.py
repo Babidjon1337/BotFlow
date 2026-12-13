@@ -38,6 +38,8 @@ class AuthRequest(BaseModel):
 
 
 class BillingCheckoutRequest(BaseModel):
+    auto_renew: bool = Field(False, alias="autoRenew")
+    confirmed_amount_rub: int = Field(alias="confirmedAmountRub", gt=0)
     product: str
     email: Optional[str] = None
     offer_accepted: bool = Field(default=False, alias="offerAccepted")
@@ -64,6 +66,9 @@ class BillingAutoRenewRequest(BaseModel):
 
 
 class BillingActivateBotRequest(BaseModel):
+    email: str
+    auto_renew: bool = Field(False, alias="autoRenew")
+    card_id: str = Field(alias="cardId")
     bot_id: int = Field(alias="botId")
     confirmed_amount_rub: int = Field(alias="confirmedAmountRub", ge=0)
     offer_accepted: bool = Field(default=False, alias="offerAccepted")
@@ -196,6 +201,7 @@ class BotApiResponse(BaseModel):
     subscription_status: Optional[str] = Field(None, alias="subscriptionStatus")
     subscription_ends_at: Optional[str] = Field(None, alias="subscriptionEndsAt")
     subscription_amount_rub: Optional[int] = Field(None, alias="subscriptionAmountRub")
+    subscription_retry_at: Optional[str] = Field(None, alias="subscriptionRetryAt")
     subscription_auto_renew: Optional[bool] = Field(None, alias="subscriptionAutoRenew")
     sales: int = Field(default=0)
     revenue: float = Field(default=0.0)

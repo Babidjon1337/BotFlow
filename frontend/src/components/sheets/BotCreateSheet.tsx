@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { motion } from 'framer-motion';
-import { AlertCircle, Bot, Check, CreditCard, Plus, Rocket, ShieldCheck, X } from 'lucide-react';
+import { Bot, Check, Plus, Rocket, ShieldCheck, X } from 'lucide-react';
 import type { PaymentProvider } from '../../types';
 import { useViewportHeight } from '../../hooks';
 import { PlatformGlyph } from '../common/platform';
@@ -35,12 +35,9 @@ const scenarios = [
 /** Создаёт черновик с готовой основой; детали настраиваются в рабочем пространстве бота. */
 export const BotCreateSheet = ({ onClose, onCreate, onError, onBusyChange }: BotCreateSheetProps) => {
   const [isCreating, setIsCreating] = useState(false);
-  const [isPaying, setIsPaying] = useState(false);
-  const [limitError, setLimitError] = useState(false);
-  const [offerAccepted, setOfferAccepted] = useState(false);
   const [name, setName] = useState('');
   const viewportHeight = useViewportHeight();
-  const { isAdmin, appState } = useAppState();
+  const { isAdmin } = useAppState();
 
   const handleFocus = (event: React.FocusEvent<HTMLInputElement>) => {
     window.setTimeout(() => event.target.scrollIntoView({ behavior: 'smooth', block: 'center' }), 300);
@@ -57,38 +54,19 @@ export const BotCreateSheet = ({ onClose, onCreate, onError, onBusyChange }: Bot
     };
   }, [onClose]);
 
-  const handlePaySubscription = async () => {
-    if (!offerAccepted) return;
-    setIsPaying(true);
-    try {
-      const { apiService } = await import('../../services/api');
-      const checkout = await apiService.createBillingCheckout('pro', appState.userEmail || undefined, undefined, offerAccepted);
-      const tg = (window as Window & { Telegram?: { WebApp?: { openLink?: (url: string) => void } } }).Telegram?.WebApp;
-      if (tg?.openLink) tg.openLink(checkout.confirmationUrl);
-      else window.location.assign(checkout.confirmationUrl);
-    } catch (e) {
-      onError?.(e instanceof Error ? e.message : 'Не удалось сформировать платёж.');
-    } finally {
-      setIsPaying(false);
-    }
-  };
-
   const createBot = async () => {
     if (!navigator.onLine) {
       onError?.('Отсутствует подключение к интернету. Проверьте сеть.');
       return;
     }
     setIsCreating(true);
-    setLimitError(false);
+
     onBusyChange?.(true);
     try {
       await onCreate({ displayName: name.trim(), paymentCreds: {}, offerUrl: '' });
       (window as Window & { Telegram?: { WebApp?: TelegramWebApp } }).Telegram?.WebApp?.HapticFeedback?.notificationOccurred('success');
     } catch (error) {
       const msg = error instanceof Error ? error.message : 'Не удалось создать бота.';
-      if (msg.includes('лимит ботов') || msg.includes('403') || msg.includes('Оплатите подписку')) {
-        setLimitError(true);
-      }
       onError?.(msg);
     } finally {
       setIsCreating(false);
@@ -163,23 +141,23 @@ export const BotCreateSheet = ({ onClose, onCreate, onError, onBusyChange }: Bot
                   </div>
                 </div>
               ) : (
-              <div className="mt-6 rounded-[var(--radius-card)] border border-border bg-muted p-4" role="img" aria-label="Сейчас черновик — 0 рублей; после публикации подписка бота — от 990 рублей в месяц, каждая дополнительная платформа плюс 500 рублей в месяц, без лимитов">
+              <div className="mt-6 rounded-[var(--radius-card)] border border-border bg-muted p-4" role="img" aria-label="Сейчас черновик — 0 рублей; после публикации подписка бота — 990 рублей за 30 дней">
                 <div className="flex items-center justify-between gap-3">
                   <span className="text-body-sm text-fg-secondary">Сейчас (черновик)</span>
                   <b className="money-sm text-foreground">0 ₽</b>
                 </div>
                 <div className="mt-2.5 flex items-center justify-between gap-3">
-                  <span className="text-body-sm text-fg-secondary">После публикации</span>
-                  <b className="money-sm text-success">от 990 ₽/мес</b>
+                  <span className="text-body-sm text-fg-secondary">При запуске</span>
+                  <b className="money-sm text-success">990 ₽ / 30 дней</b>
                 </div>
                 <ul className="mt-3 space-y-1.5 border-t border-border/70 pt-3 text-meta leading-relaxed text-fg-tertiary">
                   <li className="flex items-center gap-1.5">
                     <Check className="size-3 shrink-0 text-success" aria-hidden="true" />
-                    Воронка продаж + Telegram — 990 ₽/мес
+                    Telegram и воронка продаж
                   </li>
                   <li className="flex items-center gap-1.5">
                     <Plus className="size-3 shrink-0" aria-hidden="true" />
-                    Каждая доп. платформа (VK, MAX) — +500 ₽/мес
+                    CRM, рассылки и аналитика
                   </li>
                   <li className="flex items-center gap-1.5">
                     <Check className="size-3 shrink-0 text-success" aria-hidden="true" />
@@ -193,43 +171,12 @@ export const BotCreateSheet = ({ onClose, onCreate, onError, onBusyChange }: Bot
               </div>
               )}
 
-              {limitError && (
-                <div className="mt-5 rounded-[var(--radius-card)] border border-primary/30 bg-primary/10 p-4">
-                  <div className="flex items-start gap-3">
-                    <AlertCircle className="mt-0.5 size-5 shrink-0 text-primary" aria-hidden="true" />
-                    <div>
-                      <p className="text-body-sm font-bold text-foreground">
-                        Достигнут лимит ботов
-                      </p>
-                      <p className="mt-1 text-meta leading-relaxed text-fg-secondary">
-                        Бесплатно доступен 1 бот. Чтобы подключить и запустить следующего бота, оформите подписку сервиса (990 ₽/мес).
-                      </p>
-                    </div>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => void handlePaySubscription()}
-                    disabled={isPaying || !offerAccepted}
-                    className="mt-3.5 inline-flex w-full items-center justify-center gap-2 rounded-[var(--radius-control)] bg-primary py-2.5 text-body-sm font-semibold text-primary-foreground transition-colors hover:bg-primary-hover disabled:opacity-50"
-                  >
-                    {isPaying ? (
-                      <span className="size-4 animate-spin rounded-full border-2 border-white/35 border-t-white" />
-                    ) : (
-                      <CreditCard className="size-4" aria-hidden="true" />
-                    )}
-                    Оплатить подписку (990 ₽/мес)
-                  </button>
-                  <label className="mt-3 flex items-start gap-2 text-meta text-fg-secondary">
-                    <input type="checkbox" checked={offerAccepted} onChange={(event) => setOfferAccepted(event.target.checked)} className="mt-0.5 size-4 shrink-0 accent-[var(--color-primary)]" />
-                    <span>Принимаю <a href="/legal/offer" target="_blank" rel="noreferrer" className="font-medium text-primary underline">публичную оферту BotFlow</a> и условия автопродления каждые 30 дней.</span>
-                  </label>
-                </div>
-              )}
+
             </div>
           </div>
 
           <footer className="shrink-0 border-t border-border bg-card px-5 pb-[max(20px,calc(env(safe-area-inset-bottom,0px)+12px))] pt-4 lg:px-6 lg:pb-5">
-            <button type="button" onClick={createBot} disabled={!name.trim() || isCreating || isPaying} className="inline-flex min-h-12 w-full items-center justify-center gap-2 rounded-[var(--radius-control)] bg-primary px-5 text-body-sm font-semibold text-primary-foreground transition-colors hover:bg-primary-hover disabled:cursor-not-allowed disabled:opacity-50">
+            <button type="button" onClick={createBot} disabled={!name.trim() || isCreating} className="inline-flex min-h-12 w-full items-center justify-center gap-2 rounded-[var(--radius-control)] bg-primary px-5 text-body-sm font-semibold text-primary-foreground transition-colors hover:bg-primary-hover disabled:cursor-not-allowed disabled:opacity-50">
               {isCreating ? <span className="size-4 animate-spin rounded-full border-2 border-primary-foreground/35 border-t-primary-foreground" aria-label="Создаём бота" /> : <><Rocket className="size-4" aria-hidden="true" />Создать и настроить</>}
             </button>
             <p className="mt-3 text-center text-meta text-fg-secondary">

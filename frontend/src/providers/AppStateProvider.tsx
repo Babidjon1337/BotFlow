@@ -95,6 +95,7 @@ export function AppStateProvider({ children }: { children: ReactNode }) {
   });
 
   const [activeTab, setActiveTab] = useState<TabType>(() => {
+    if (new URLSearchParams(window.location.search).get('billing') === '1') return 'subscription';
     return (localStorage.getItem('bot_father_activeTab') as TabType) || 'home';
   });
   const [blocks, setBlocks] = useState<FunnelNode[]>(INITIAL_BLOCKS);

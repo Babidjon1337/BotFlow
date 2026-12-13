@@ -30,6 +30,7 @@ async def notify_billing_user(
     telegram_id: int,
     text: str,
     http_session: AiohttpSession | None = None,
+    *, manage: bool = False,
 ) -> None:
     if not MAIN_BOT_TOKEN:
         return
@@ -40,6 +41,17 @@ async def notify_billing_user(
             session=session,
             default=DefaultBotProperties(parse_mode=ParseMode.HTML),
         )
-        await bot.send_message(telegram_id, text)
+        markup = None
+        if manage:
+            from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup, WebAppInfo
+            from config import WEBAPP_URL
+            if WEBAPP_URL and WEBAPP_URL.startswith("https://"):
+                url = WEBAPP_URL.split("#")[0]
+                sep = "&" if "?" in url else "?"
+                markup = InlineKeyboardMarkup(inline_keyboard=[[
+                    InlineKeyboardButton(text="Оплатить или сменить карту",
+                                         web_app=WebAppInfo(url=url + sep + "billing=1"))
+                ]])
+        await bot.send_message(telegram_id, text, reply_markup=markup)
     except TelegramAPIError as exc:
         logger.warning("Не удалось отправить billing-уведомление %s: %s", telegram_id, exc)

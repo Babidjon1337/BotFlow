@@ -12,6 +12,7 @@ export interface ApiBot {
   hasLifetimeLicense?: boolean;
   subscriptionStatus?: string | null;
   subscriptionEndsAt?: string | null;
+  subscriptionRetryAt?: string | null;
   subscriptionAmountRub?: number | null;
   subscriptionAutoRenew?: boolean | null;
   paymentProvider?: string;
@@ -43,6 +44,7 @@ export function mapApiBot(bot: ApiBot): BotConfig {
     hasLifetimeLicense: bot.hasLifetimeLicense === true,
     subscriptionStatus: bot.subscriptionStatus ?? null,
     subscriptionEndsAt: bot.subscriptionEndsAt ?? null,
+    subscriptionRetryAt: bot.subscriptionRetryAt,
     subscriptionAmountRub: bot.subscriptionAmountRub ?? null,
     subscriptionAutoRenew: bot.subscriptionAutoRenew ?? null,
     paymentProvider: bot.paymentProvider,

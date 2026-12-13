@@ -3,7 +3,7 @@ from datetime import datetime, timezone, timedelta
 
 from sqlalchemy import or_, select, delete, update
 from sqlalchemy.orm import joinedload, selectinload
-from database.models import BotConfig, BotSubscription, User, async_session
+from database.models import BotConfig, BotSubscription, SaasPayment, User, async_session
 from services.bot_lifecycle import LEGACY_STATUS_BY_LIFECYCLE
 from config import ADMIN_TELEGRAM_IDS
 
@@ -137,12 +137,22 @@ async def get_bot_subscriptions_due_for_renewal(
                 BotSubscription.retry_count < 3,
                 BotSubscription.next_retry_at.is_not(None),
                 BotSubscription.next_retry_at <= effective_now,
+                ~select(SaasPayment.id).where(
+                    SaasPayment.bot_id == BotConfig.id, SaasPayment.status == "pending",
+                    or_(SaasPayment.yookassa_payment_id.is_not(None), SaasPayment.request_enc.is_not(None),
+                        SaasPayment.created_at > effective_now - timedelta(minutes=5))
+                ).exists(),
                 BotConfig.status == "active",
                 or_(
                     BotConfig.lifecycle_status == "published",
                     BotConfig.lifecycle_status.is_(None),
                 ),
                 User.subscription_payment_method_enc.is_not(None),
+                BotConfig.has_lifetime_license.is_(False),
+                User.is_disabled.is_(False),
+                User.is_vip_permanent.is_(False),
+                BotConfig.bot_token_enc.is_not(None),
+                or_(User.subscription_ends_at.is_(None), User.subscription_ends_at <= effective_now),
             )
             .order_by(BotSubscription.next_retry_at.asc())
             .limit(limit)
@@ -162,6 +172,19 @@ async def set_bot_subscription_auto_renew(
         )
         if not subscription:
             return None
+        from database.models import AdminAuditLog
+        owner = await session.scalar(select(User).join(BotConfig, BotConfig.owner_id == User.id)
+                                     .where(BotConfig.id == bot_id))
+        if enabled and (not owner.subscription_payment_method_enc or not subscription.ends_at
+                        or subscription.ends_at <= datetime.now(timezone.utc) or not subscription.amount_rub):
+            return None
+        session.add(AdminAuditLog(actor_telegram_id=owner.telegram_id, action="bot_auto_renew",
+                                  target_type="bot", target_id=str(bot_id),
+                                  details={"enabled": enabled, "amount": subscription.amount_rub, "days": 30}))
+        if not enabled:
+            await session.execute(update(SaasPayment).where(
+                SaasPayment.bot_id == bot_id, SaasPayment.status == "pending"
+            ).values(renewal_disabled_at=datetime.now(timezone.utc)))
         subscription.auto_renew = enabled
         if not enabled:
             subscription.next_retry_at = None
@@ -199,8 +222,9 @@ async def get_expired_published_bots(
                 or_(
                     BotSubscription.auto_renew.is_(False),
                     BotSubscription.retry_count >= 3,
-                    BotSubscription.grace_until.is_not(None)
-                    & (BotSubscription.grace_until <= effective_now),
+                    User.subscription_payment_method_enc.is_(None),
+                    BotSubscription.next_retry_at.is_(None),
+                    BotSubscription.ends_at <= effective_now - timedelta(days=3, minutes=30),
                 ),
             )
             .limit(limit)
@@ -370,6 +394,10 @@ async def set_bot_lifecycle_state(
         bot = await session.get(BotConfig, bot_id)
         if not bot:
             return None
+        if pause_reason == "manual":
+            await session.execute(update(SaasPayment).where(
+                SaasPayment.bot_id == bot_id, SaasPayment.status == "pending"
+            ).values(launch_requested=False))
         bot.lifecycle_status = lifecycle_status
         bot.pause_reason = pause_reason
         bot.status = LEGACY_STATUS_BY_LIFECYCLE[lifecycle_status]
@@ -454,7 +482,8 @@ async def get_expired_account_subscription_bots(
         ~BotConfig.id.in_(
             select(BotSubscription.bot_id).where(
                 BotSubscription.status == "active",
-                or_(BotSubscription.ends_at.is_(None), BotSubscription.ends_at > effective_now),
+                or_(BotSubscription.ends_at.is_(None), BotSubscription.ends_at > effective_now,
+                    BotSubscription.grace_until > effective_now),
             )
         ),
     ]
@@ -500,6 +529,7 @@ async def get_subscription_paused_bots_to_resume(
             .where(
                 BotConfig.lifecycle_status == "paused",
                 BotConfig.pause_reason == "subscription",
+                User.is_disabled.is_(False),
                 or_(*resume_conditions),
             )
             .limit(limit)

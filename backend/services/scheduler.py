@@ -5,13 +5,14 @@ from aiogram.client.default import DefaultBotProperties
 from aiogram.enums import ParseMode
 from aiogram import Bot
 from aiogram.exceptions import (
+    TelegramUnauthorizedError,
     TelegramForbiddenError,
     TelegramBadRequest,
     TelegramRetryAfter,
     TelegramAPIError,
 )
 import asyncio
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
 from html import escape
 
 from schemas.funnel import FunnelSchemaV2, FunnelSchemaOld
@@ -41,7 +42,7 @@ from database.requests.bot_rq import (
 )
 from services.bot_lifecycle import BotLifecycleService
 from database.models import Lead, ClientPayment
-from config import PROXY_URL, SAAS_BOT_BASE_PRICE_RUB, SECRET_KEY, TG_WEBHOOK_URL
+from config import BILLING_ENABLED, PROXY_URL, SAAS_BOT_BASE_PRICE_RUB, SECRET_KEY, TG_WEBHOOK_URL
 from database.requests.client_payment_rq import (
     get_due_client_payment_delivery_ids,
     get_due_yookassa_payment_reconciliation_ids,
@@ -58,7 +59,21 @@ from database.requests.broadcast_rq import (
 scheduler = AsyncIOScheduler()
 shared_scheduler_session = AiohttpSession(proxy=PROXY_URL) if PROXY_URL else AiohttpSession()
 scheduler_runtime: dict[str, dict[str, str | None]] = {}
-bot_lifecycle_service = BotLifecycleService()
+
+
+async def _connected_chats(bot):
+    from database.requests.connected_chat_rq import list_connected_chats
+    return {item.chat_id for item in await list_connected_chats(bot.id)}
+
+
+async def _published_tariffs(bot):
+    from database.requests.tariff_rq import list_tariffs_by_bot_id
+    return await list_tariffs_by_bot_id(bot.id)
+
+
+bot_lifecycle_service = BotLifecycleService(
+    connected_chat_ids_for=_connected_chats, tariffs_for=_published_tariffs,
+)
 
 
 async def check_reminders_job():
@@ -103,6 +118,8 @@ async def check_reminders_job():
 
 async def renew_pro_subscriptions_job():
     """Автопродление подписок; каждая попытка идемпотентна в YooKassa."""
+    if not BILLING_ENABLED:
+        return
     users = await get_users_due_for_subscription_renewal()
     for user in users:
         try:
@@ -131,9 +148,28 @@ async def renew_pro_subscriptions_job():
 
 async def renew_bot_subscriptions_job():
     """Автопродление per-bot подписок: каждый бот списывается по своей цене."""
+    from services.billing_cards import valid_email
+    if not BILLING_ENABLED:
+        return
     for subscription, bot_config, user in await get_bot_subscriptions_due_for_renewal():
+        if not valid_email(user.email):
+            from database.requests.bot_rq import set_bot_subscription_auto_renew
+            await set_bot_subscription_auto_renew(bot_config.id, False)
+            await notify_billing_user(user.telegram_id, "Не хватает email для чека. Автопродление отключено. Укажите почту и оплатите бота в разделе «Подписка».", manage=True)
+            continue
         amount = subscription.amount_rub or SAAS_BOT_BASE_PRICE_RUB
         try:
+            # A revoked Telegram token must not trigger a new paid period.
+            try:
+                client_bot = Bot(token=crypto.decrypt(bot_config.bot_token_enc), session=shared_scheduler_session)
+                await client_bot.get_me()
+            except TelegramUnauthorizedError:
+                await set_bot_lifecycle_state(bot_config.id, "paused", "integration")
+                await notify_billing_user(user.telegram_id, "Telegram отклонил токен бота. Обновите токен перед запуском. Продление приостановлено.")
+                continue
+            except Exception:
+                logger.warning("Не удалось проверить Telegram перед продлением бота %s", bot_config.id)
+                continue
             was_applied, _ = await create_recurring_payment(
                 user,
                 amount,
@@ -144,25 +180,50 @@ async def renew_bot_subscriptions_job():
                 await notify_billing_user(
                     user.telegram_id,
                     f"✅ С карты списано <b>{amount:,} ₽</b>".replace(",", " ")
-                    + f" — подписка бота <b>{bot_config.display_name}</b> продлена на 30 дней.",
+                    + f" — подписка бота <b>{escape(bot_config.display_name)}</b> продлена на 30 дней.",
                 )
         except BillingError as exc:
             logger.warning(
                 "Не удалось продлить подписку бота %s: %s", bot_config.id, exc
             )
-            if subscription.retry_count + 1 >= 3:
-                await notify_billing_user(
-                    user.telegram_id,
-                    f"❌ Не удалось продлить подписку бота <b>{bot_config.display_name}</b> "
-                    "после трёх попыток. Бот остановлен; настройки и клиенты сохранены — "
-                    "оплатите, и публикация вернётся.",
-                )
-            else:
-                await notify_billing_user(
-                    user.telegram_id,
-                    f"⚠️ Не удалось автоматически продлить подписку бота "
-                    f"<b>{bot_config.display_name}</b>. Повторим попытку завтра.",
-                )
+            from database.requests.bot_rq import get_bot_subscription
+            latest = await get_bot_subscription(bot_config.id)
+            if latest and latest.retry_count > subscription.retry_count:
+                suffix = ("Попытки исчерпаны. Оплатите вручную." if latest.retry_count >= 3
+                          else "Повторим через день." if latest.retry_count == 1 else "Повторим через два дня.")
+                await notify_billing_user(user.telegram_id,
+                    f"Не удалось продлить «{escape(bot_config.display_name)}». {suffix} В разделе «Подписка» можно оплатить или сменить карту.", manage=True)
+        except Exception:
+            logger.exception("Ошибка продления бота %s", bot_config.id)
+
+
+async def billing_maintenance_job():
+    from database.models import BotConfig, BotSubscription as Sub, User, async_session
+    from services.saas_billing import reconcile_orders
+    from services.billing_cards import valid_email
+    from sqlalchemy import select, or_
+    if not BILLING_ENABLED:
+        return
+    now = datetime.now(timezone.utc)
+    async with async_session() as session:
+        rows = (await session.execute(select(Sub, BotConfig, User)
+            .join(BotConfig, BotConfig.id == Sub.bot_id).join(User, User.id == BotConfig.owner_id)
+            .where(Sub.status == "active", Sub.auto_renew.is_(True),
+                   Sub.ends_at > now, Sub.ends_at <= now + timedelta(days=3),
+                   Sub.reminded_until.is_distinct_from(Sub.ends_at),
+                   BotConfig.status == "active", BotConfig.has_lifetime_license.is_(False),
+                   User.is_vip_permanent.is_(False), User.is_disabled.is_(False),
+                   or_(User.subscription_ends_at.is_(None), User.subscription_ends_at <= now))
+            .limit(50).with_for_update(of=Sub, skip_locked=True))).all()
+        for sub, bot, user in rows:
+            sub.reminded_until = sub.ends_at
+        await session.commit()
+    for sub, bot, user in rows:
+        date = (sub.ends_at + timedelta(hours=3)).strftime("%d.%m в %H:%M МСК")
+        note = "" if valid_email(user.email) else " Укажите email для чека, иначе продление не пройдёт."
+        await notify_billing_user(user.telegram_id,
+            f"«{escape(bot.display_name)}» · {date} планируется списание {sub.amount_rub or SAAS_BOT_BASE_PRICE_RUB} ₽ за 30 дней. Управление в разделе «Подписка».{note}", manage=True)
+    await reconcile_orders()
 
 
 async def expire_bot_subscriptions_job():
@@ -248,8 +309,11 @@ async def resume_subscription_bots_job():
             try:
                 token = crypto.decrypt(bot_config.bot_token_enc)
                 bot = Bot(token=token, session=shared_scheduler_session)
-                await bot.set_webhook(url=f"{TG_WEBHOOK_URL.rstrip('/')}/webhook/bots/{bot_config.id}")
+                from api_router import CLIENT_BOT_ALLOWED_UPDATES
                 await bot_lifecycle_service.transition(bot_config, "published")
+                await bot.set_webhook(url=f"{TG_WEBHOOK_URL.rstrip('/')}/webhook/bots/{bot_config.id}",
+                                      secret_token=SECRET_KEY, allowed_updates=CLIENT_BOT_ALLOWED_UPDATES,
+                                      drop_pending_updates=False)
                 await set_bot_lifecycle_state(
                     bot_config.id,
                     bot_config.lifecycle_status,
@@ -258,7 +322,7 @@ async def resume_subscription_bots_job():
                 display_title = getattr(bot_config, "name", None) or getattr(bot_config, "display_name", None) or getattr(bot_config, "username", None) or "Мой бот"
                 await notify_billing_user(
                     bot_config.owner.telegram_id,
-                    f"✅ Оплата получена — бот «{display_title}» снова работает.",
+                    f"✅ Оплата получена — бот «{escape(display_title)}» снова работает.",
                 )
             except Exception as exc:
                 logger.warning(
@@ -655,6 +719,8 @@ def start_scheduler():
         id="pro-renewals",
         replace_existing=True,
     )
+    scheduler.add_job(billing_maintenance_job, "interval", minutes=2, max_instances=1,
+                      coalesce=True, id="billing-maintenance", replace_existing=True)
     scheduler.add_job(
         renew_bot_subscriptions_job,
         trigger="interval",
@@ -685,7 +751,7 @@ def start_scheduler():
     scheduler.add_job(
         resume_subscription_bots_job,
         trigger="interval",
-        minutes=5,
+        seconds=30,
         max_instances=1,
         coalesce=True,
         id="account-subscription-resume",

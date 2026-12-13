@@ -4,6 +4,8 @@ import type { ApiBot } from "./botMapper";
 export type SubscriptionStatus = "none" | "active" | "expired";
 
 export interface BillingState {
+  cards?: { id: string; title: string; primary: boolean }[];
+  payments?: { id: string; name: string; amount: number; status: string; renewal: boolean; date: string; url?: string | null; botId: number | null }[];
   telegram_id: number;
   subscription_status: SubscriptionStatus;
   subscription_until: string | null;
@@ -914,15 +916,15 @@ export const apiService = {
 
   async createBillingCheckout(
     product: "basic" | "pro",
-    email?: string,
-    botId?: string | number,
-    offerAccepted: boolean = false
+    email: string,
+    botId: string | number,
+    offerAccepted: boolean, autoRenew: boolean, confirmedAmountRub: number
   ) {
     return fetchApi<{ paymentId: string; confirmationUrl: string }>(
       "/api/billing/checkout",
       {
         method: "POST",
-        body: JSON.stringify({ product, email, botId, offerAccepted }),
+        body: JSON.stringify({ product, email, botId, offerAccepted, autoRenew, confirmedAmountRub }),
       }
     );
   },
@@ -963,14 +965,14 @@ export const apiService = {
     });
   },
 
-  async removePaymentMethod() {
-    return fetchApi<BillingState>("/api/billing/payment-method/remove", { method: "POST" });
+  async updateCard(cardId: string, primary: boolean) {
+    return fetchApi<BillingState>("/api/billing/payment-method/remove", { method: "POST", body: JSON.stringify({cardId,primary}) });
   },
 
-  async activateBotWithSavedCard(botId: string | number, confirmedAmountRub: number, offerAccepted: boolean) {
+  async activateBotWithSavedCard(botId: string | number, confirmedAmountRub: number, offerAccepted: boolean, email: string, autoRenew: boolean, cardId: string) {
     return fetchApi<{ status: string; message?: string; botStatus?: "active" | "draft" }>("/api/billing/activate-bot", {
       method: "POST",
-      body: JSON.stringify({ botId, confirmedAmountRub, offerAccepted }),
+      body: JSON.stringify({ botId, confirmedAmountRub, offerAccepted, email, autoRenew, cardId }),
     });
   },
 
