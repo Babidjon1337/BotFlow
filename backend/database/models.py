@@ -187,6 +187,22 @@ class BotConfig(Base):
     )
 
 
+class MaxBotConnection(Base):
+    __tablename__ = "max_bot_connections"
+    __table_args__ = (
+        UniqueConstraint("max_bot_id", name="uq_max_bot_connections_max_bot_id"),
+    )
+
+    bot_id: Mapped[int] = mapped_column(
+        ForeignKey("bots.id", ondelete="CASCADE"),
+        primary_key=True,
+        autoincrement=False,
+    )
+    max_bot_id: Mapped[int] = mapped_column(BigInteger)
+    token_enc: Mapped[bytes] = mapped_column()
+    webhook_secret_enc: Mapped[bytes] = mapped_column()
+
+
 # ==========================================
 # 3. ТАБЛИЦА LEADS (Подписчики внутри воронок)
 # ==========================================
