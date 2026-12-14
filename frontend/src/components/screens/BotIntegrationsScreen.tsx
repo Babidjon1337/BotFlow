@@ -393,7 +393,7 @@ export function BotIntegrationsScreen({ bot }: BotIntegrationsScreenProps) {
       {/* ── 1. Платформы: три карточки в одну строку (на мобилке пропорционально меньше) ── */}
       <section
         ref={platformSectionRef}
-        className={`grid grid-cols-3 gap-2 rounded-[20px] p-2 -m-2 transition-all duration-500 sm:gap-3 ${
+        className={`grid grid-cols-2 gap-2 rounded-[20px] p-2 -m-2 transition-all duration-500 sm:grid-cols-3 sm:gap-3 ${
           highlightedBlock === 'platform'
             ? 'ring-2 ring-primary ring-offset-4 ring-offset-background shadow-[0_0_24px_rgba(37,99,235,0.25)]'
             : ''
@@ -401,7 +401,7 @@ export function BotIntegrationsScreen({ bot }: BotIntegrationsScreenProps) {
         aria-label="Платформы"
       >
         <article
-          className={`flex flex-col items-center rounded-[16px] border p-2 text-center transition-all duration-500 sm:p-4 ${
+          className={`col-span-2 flex flex-col items-center rounded-[16px] border p-3 text-center transition-all duration-500 sm:col-span-1 sm:p-4 ${
             highlightedBlock === 'platform'
               ? 'border-primary ring-2 ring-primary/40 bg-accent/40 shadow-sm'
               : hasToken
@@ -437,15 +437,14 @@ export function BotIntegrationsScreen({ bot }: BotIntegrationsScreenProps) {
               }
             />
           </div>
-          <div className="mt-2 flex flex-wrap items-center justify-center gap-1.5 sm:gap-2">
+          <div className="mt-3 flex w-full flex-wrap items-center justify-center gap-2">
             <button
               type="button"
               onClick={() => { setTokenFormOpen((open) => !open); setToken(''); setTokenError(null); }}
-              className="inline-flex items-center gap-1 text-[11px] sm:text-micro font-medium text-fg-secondary hover:text-fg-primary transition-colors"
+              className="inline-flex min-h-11 w-full items-center justify-center gap-2 rounded-xl bg-primary px-3 py-2 text-sm font-semibold text-white transition-colors hover:bg-primary-hover"
             >
               <KeyRound className="size-3 shrink-0" aria-hidden="true" />
-              <span className="sm:hidden">{hasToken ? 'Токен' : 'Токен'}</span>
-              <span className="hidden sm:inline">{hasToken ? 'Изменить токен' : 'Вставить токен'}</span>
+              <span>{hasToken ? 'Изменить токен' : 'Подключить Telegram'}</span>
             </button>
             {hasToken && (
               <button
