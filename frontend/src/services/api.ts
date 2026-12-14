@@ -630,6 +630,13 @@ export const apiService = {
     });
   },
 
+  async connectMax(botId: string | number, token: string) {
+    return fetchApi<{ connected: boolean; maxBotId: string | null }>(`/api/bots/${botId}/max`, {
+      method: "POST",
+      body: JSON.stringify({ token }),
+    });
+  },
+
   async deleteBot(botId: string | number) {
     return fetchApi<{ status: string; message: string }>(`/api/bots/${botId}`, {
       method: "DELETE",

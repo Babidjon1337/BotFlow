@@ -88,7 +88,7 @@ async def create_saas_payment(
                         and sub.ends_at and sub.ends_at <= now and sub.retry_count + 1 == attempt
                         and (sub.amount_rub or SAAS_BOT_BASE_PRICE_RUB) == amount
                         and bot.status == "active" and bot.lifecycle_status in (None, "published")
-                        and bot.bot_token_enc):
+                        and (bot.bot_token_enc or bot.platform == "max")):
                     raise SaasPaymentInvariantError("Условия продления изменились.")
             elif sub and sub.status == "active" and (not sub.ends_at or sub.ends_at > now):
                 raise SaasPaymentInvariantError("Доступ к боту уже оплачен.")

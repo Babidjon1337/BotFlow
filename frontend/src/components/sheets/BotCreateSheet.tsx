@@ -106,27 +106,15 @@ export const BotCreateSheet = ({ onClose, onCreate, onError, onBusyChange }: Bot
               <fieldset className="mt-6">
                 <legend className="text-body-sm font-medium text-foreground">Платформа</legend>
                 <div className="mt-3 space-y-2">
-                  <div className="flex items-center gap-3 rounded-[var(--radius-control)] border border-primary/30 bg-accent px-4 py-3">
-                    <span className="flex size-9 shrink-0 items-center justify-center rounded-[10px] bg-card">
-                      <PlatformGlyph platform="telegram" size={22} />
-                    </span>
-                    <div className="min-w-0">
-                      <p className="text-body-sm font-semibold text-foreground">Telegram</p>
-                      <p className="text-meta text-fg-tertiary">Подключится перед публикацией</p>
-                    </div>
-                    <Check className="ml-auto size-4 shrink-0 text-success" aria-hidden="true" />
-                  </div>
-                  {([['vk', 'VK'], ['max', 'MAX']] as const).map(([id, label]) => (
-                    <div key={id} aria-disabled className="flex items-center gap-3 rounded-[var(--radius-control)] border border-dashed border-border bg-muted px-4 py-3 text-fg-tertiary">
+                  {([['telegram', 'Telegram'], ['max', 'MAX']] as const).map(([id, label]) => (
+                    <div key={id} className="flex items-center gap-3 rounded-[var(--radius-control)] border border-border px-4 py-3">
                       <span className="flex size-9 shrink-0 items-center justify-center rounded-[10px] bg-card">
                         <PlatformGlyph platform={id} size={22} />
                       </span>
-                      <div className="min-w-0">
-                        <p className="text-body-sm font-semibold">{label}</p>
-                        <p className="text-meta">Скоро — уведомим при запуске</p>
-                      </div>
+                      <p className="text-body-sm font-semibold text-foreground">{label}</p>
                     </div>
                   ))}
+                  <p className="text-meta text-fg-tertiary">Выберите мессенджер в разделе «Интеграции» после создания бота.</p>
                 </div>
               </fieldset>
 
@@ -153,7 +141,7 @@ export const BotCreateSheet = ({ onClose, onCreate, onError, onBusyChange }: Bot
                 <ul className="mt-3 space-y-1.5 border-t border-border/70 pt-3 text-meta leading-relaxed text-fg-tertiary">
                   <li className="flex items-center gap-1.5">
                     <Check className="size-3 shrink-0 text-success" aria-hidden="true" />
-                    Telegram и воронка продаж
+                    Воронка продаж в Telegram или MAX
                   </li>
                   <li className="flex items-center gap-1.5">
                     <Plus className="size-3 shrink-0" aria-hidden="true" />

@@ -241,11 +241,11 @@ export const Home = () => {
   };
   const copyBotLink = async () => {
     const botUrl = appState.activeBot?.botUrl
-      || (appState.activeBot?.username
+      || (appState.activeBot?.platform !== 'max' && appState.activeBot?.username && appState.activeBot.username !== '@unknown'
         ? `https://t.me/${appState.activeBot.username.replace("@", "")}`
         : "");
     if (!botUrl) {
-      setToastMessage("Ссылка появится после подключения Telegram-бота");
+      setToastMessage("Ссылка появится после подключения бота");
       return;
     }
     try {

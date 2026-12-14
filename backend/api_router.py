@@ -164,6 +164,7 @@ from services.bot_pricing import (
 from services.payment_link import validate_payment_credentials
 from services.payment_fulfillment import process_client_payment_fulfillment
 from services.chat_access import ChatAccessError, verify_chat_delivery
+from services.messenger_urls import bot_link
 
 AUTH_ERROR_TRANSLATIONS = {
     "Telegram init data is required": "Требуется авторизация через Telegram.",
@@ -266,6 +267,14 @@ bot_entitlement_service = BotEntitlementService()
 
 async def _install_client_bot_webhook(bot, request) -> None:
     """Install the fixed client-bot webhook without exposing its token."""
+    if getattr(bot, "platform", None) == "max":
+        from services.max_access import max_client
+        try:
+            api = await max_client(bot.id)
+            await api.get_me()
+        except Exception as exc:
+            raise HTTPException(502, "Проверьте подключение MAX.") from exc
+        return
     try:
         token = crypto.decrypt(bot.bot_token_enc)
         from aiogram import Bot
@@ -287,6 +296,9 @@ async def _install_client_bot_webhook(bot, request) -> None:
 
 async def _remove_client_bot_webhook(bot, request) -> None:
     """Remove the client-bot webhook before reporting the bot as stopped."""
+    if getattr(bot, "platform", None) == "max":
+        # MAX still delivers group membership changes while sales are paused.
+        return
     try:
         token = crypto.decrypt(bot.bot_token_enc)
         from aiogram import Bot
@@ -404,6 +416,9 @@ async def _toggle_client_bot(
         logger.warning("SSE: ошибка отправки статуса бота: %s", exc)
     bot_url = f"https://t.me/{updated_bot.username}" if updated_bot.username else None
     webhook_url = f"{TG_WEBHOOK_URL.rstrip('/')}/webhook/bots/{updated_bot.id}"
+    if getattr(updated_bot, "platform", None) == "max":
+        bot_url = f"https://max.ru/{updated_bot.username.lstrip('@')}" if updated_bot.username else None
+        webhook_url = f"{WEBHOOK_URL.rstrip('/')}/webhook/max/{updated_bot.id}"
     warning = None
     if new_status == "active" and has_unconfigured_payments:
         warning = "Касса не подключена: платные тарифы работают в демо-режиме (кнопки оплаты будут тестовыми заглушками)."
@@ -1289,7 +1304,7 @@ async def _check_purchase(bot, user):
     if bot.owner_id != user.id or bot.has_lifetime_license or is_pro_active(user):
         raise HTTPException(409, "Проверьте владельца и действующий доступ бота.")
     ready, reasons = await _readiness_for_bot(bot)
-    if not ready or not bot.bot_token_enc:
+    if not ready or (not bot.bot_token_enc and getattr(bot, "platform", None) != "max"):
         raise HTTPException(409, format_readiness_errors(reasons) or "Подключите Telegram перед оплатой.")
 
 
@@ -1845,6 +1860,8 @@ async def update_bot(bot_id: int, request: Request, body: BotUpdateApiRequest):
         )
 
     if body.token:
+        if getattr(bot, "platform", None) == "max":
+            raise HTTPException(409, "Этот бот уже подключён к MAX.")
         if bot.is_token_locked and not (
             is_pro_active(bot.owner) or current_user.telegram_id in ADMIN_TELEGRAM_IDS
         ):
@@ -1902,7 +1919,11 @@ async def update_bot(bot_id: int, request: Request, body: BotUpdateApiRequest):
         update_data["funnel_schema"] = schema
         token_changed = True
 
-    updated_bot = await update_bot_config(bot_id, **update_data)
+    from database.requests.bot_rq import BotPlatformConflict
+    try:
+        updated_bot = await update_bot_config(bot_id, **update_data)
+    except BotPlatformConflict as exc:
+        raise HTTPException(409, "Бот уже подключён к другой платформе.") from exc
     resp = BotApiResponse.from_orm_bot(updated_bot or bot, TG_WEBHOOK_URL, WEBHOOK_URL)
     res_dict = resp.model_dump(by_alias=True)
     res_dict["token_changed"] = token_changed
@@ -1913,11 +1934,16 @@ async def update_bot(bot_id: int, request: Request, body: BotUpdateApiRequest):
 async def delete_bot(bot_id: int, request: Request):
     bot = await get_owned_bot(bot_id, request)
     try:
-        token = crypto.decrypt(bot.bot_token_enc)
-        from aiogram import Bot
+        if getattr(bot, "platform", None) == "max":
+            from services.max_access import max_client
+            api = await max_client(bot.id)
+            await api.delete_webhook(f"{WEBHOOK_URL.rstrip('/')}/webhook/max/{bot.id}")
+        else:
+            token = crypto.decrypt(bot.bot_token_enc)
+            from aiogram import Bot
 
-        temp_bot = Bot(token=token, session=request.app.state.session)
-        await temp_bot.delete_webhook()
+            temp_bot = Bot(token=token, session=request.app.state.session)
+            await temp_bot.delete_webhook()
     except Exception as e:
         logger.warning(f"Ошибка удаления вебхука при удалении бота {bot_id}: {e}")
 
@@ -2008,6 +2034,14 @@ async def verify_chat_delivery_endpoint(
             status_code=422,
             detail="Выберите канал или группу из списка, подключённого через /connect.",
         )
+    if getattr(bot, "platform", None) == "max":
+        from services.max_access import verify_groups
+        try:
+            await verify_groups(bot, [body.chat_id])
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
+        group = next(c for c in connected_chats if c.chat_id == str(body.chat_id).strip())
+        return {"status": "ok", "chatTitle": group.title, "chatType": "group"}
     try:
         chat = await verify_chat_delivery(
             bot, body.chat_id, body.access_mode, request.app.state.session
@@ -2025,6 +2059,11 @@ async def verify_chat_delivery_endpoint(
 async def get_connected_chats_endpoint(bot_id: int, request: Request):
     bot_config = await get_owned_bot(bot_id, request)
     chats = await list_connected_chats(bot_id)
+    if getattr(bot_config, "platform", None) == "max":
+        return {"chats": [
+            {"id": str(c.id), "chatId": c.chat_id, "title": c.title, "chatType": "group"}
+            for c in chats if c.chat_type in ("chat", "group", "supergroup")
+        ]}
 
     # Live verification
     from aiogram import Bot
@@ -3276,7 +3315,7 @@ async def get_checkout_info(payment_id: str):
         raise HTTPException(status_code=404, detail="Платёж не найден")
 
     tariff = payment.tariff_snapshot or {}
-    funnel = await get_funnel_by_bot_id(payment.bot.tg_bot_id) if payment.bot else None
+    funnel = await get_funnel_by_bot_id(payment.bot.tg_bot_id) if payment.bot and payment.bot.tg_bot_id else None
     photo_fid, _ = await _extract_tariff_photo_file_id(
         tariff, funnel, bot_id=payment.bot.id if payment.bot else None
     )
@@ -3309,6 +3348,7 @@ async def get_checkout_info(payment_id: str):
         "payment_id": str(payment.id),
         "bot_name": payment.bot.display_name if payment.bot else "Магазин",
         "bot_username": payment.bot.username if payment.bot else None,
+        "platform": getattr(payment.bot, "platform", "telegram"),
         "tariff_name": tariff_name,
         "tariff_description": tariff_desc,
         "tariff_description_html": to_telegram_html(tariff_desc) if tariff_desc else "",
@@ -3433,8 +3473,8 @@ async def submit_checkout_payment(payment_id: str, body: CheckoutPayRequest):
         if await reconcile_yookassa_client_payment(payment.id):
             return {
                 "status": "already_paid",
-                "message": "Этот счёт уже успешно оплачен. Доступ отправлен в Telegram.",
-                "return_url": f"https://t.me/{payment.bot.username}" if payment.bot and payment.bot.username else None,
+                "message": "Этот счёт уже успешно оплачен.",
+                "return_url": bot_link(payment.bot),
             }
 
         from services.payment_providers.yookassa import YooKassaProvider
@@ -3466,7 +3506,7 @@ async def submit_checkout_payment(payment_id: str, body: CheckoutPayRequest):
         return {
             "status": "already_paid",
             "message": "Этот счёт уже успешно оплачен.",
-            "return_url": f"https://t.me/{payment.bot.username}" if payment.bot and payment.bot.username else None,
+            "return_url": bot_link(payment.bot),
         }
 
     tariff = payment.tariff_snapshot or {}
@@ -3512,7 +3552,7 @@ async def submit_checkout_payment(payment_id: str, body: CheckoutPayRequest):
                 return {
                     "status": "already_paid",
                     "message": "Платёж уже прошёл. Доступ отправлен в Telegram.",
-                    "return_url": f"https://t.me/{payment.bot.username}" if payment.bot and payment.bot.username else None,
+                    "return_url": bot_link(payment.bot),
                 }
         logger.error("Не удалось сформировать ссылку ЮKassa для платежа %s с email %s", payment.id, clean_email)
         raise HTTPException(
@@ -3591,6 +3631,13 @@ async def send_manual_invoice(
         raise HTTPException(
             status_code=400, detail="Сначала подключите платёжную систему для платных тарифов"
         )
+    if getattr(bot, "platform", None) == "max":
+        from services.max_dialog import send_invoice
+        try:
+            await send_invoice(bot, lead.telegram_id, tariffs)
+        except Exception as exc:
+            raise HTTPException(502, "Не удалось отправить счёт в MAX.") from exc
+        return {"status": "ok", "message": "Счёт отправлен"}
     batch_id = uuid.uuid4()
     payments = [
         await create_client_payment(
@@ -4021,7 +4068,7 @@ async def refund_client_payment_endpoint(
             )
         )
         for grant in grants_to_kick:
-            grant.status = "revoked"
+            grant.status = "revoking" if getattr(bot, "platform", None) == "max" else "revoked"
 
         lead = await session.scalar(
             select(Lead)
@@ -4055,8 +4102,11 @@ async def refund_client_payment_endpoint(
             lead.has_purchased = False
         await session.commit()
 
-    kicked = 0
-    if grants_to_kick and bot_token_enc and lead_telegram_id:
+    kicked = pending = 0
+    if getattr(bot, "platform", None) == "max":
+        from services.max_access import revoke_max_grants
+        kicked, pending = await revoke_max_grants(grants_to_kick)
+    elif grants_to_kick and bot_token_enc and lead_telegram_id:
         try:
             from aiogram import Bot
 
@@ -4078,8 +4128,8 @@ async def refund_client_payment_endpoint(
             logger.warning("Telegram bot on YooKassa refund error: %s", exc)
 
     return {
-        "status": "ok",
-        "message": "ЮKassa подтвердила возврат. Подписка и доступ отменены.",
+        "status": "partial" if pending else "ok",
+        "message": "Возврат подтверждён. Повторяем отзыв доступа в MAX." if pending else "ЮKassa подтвердила возврат. Подписка и доступ отменены.",
         "providerRefundId": refund.provider_refund_id,
         "removedFromChats": kicked,
     }
@@ -4120,11 +4170,14 @@ async def revoke_lead_access_endpoint(bot_id: int, lead_id: int, request: Reques
                 )
             )
         for grant in grants:
-            grant.status = "revoked"
+            grant.status = "revoking" if getattr(bot, "platform", None) == "max" else "revoked"
         await session.commit()
 
-    kicked = 0
-    if grants and bot.bot_token_enc and lead.telegram_id:
+    kicked = pending = 0
+    if getattr(bot, "platform", None) == "max":
+        from services.max_access import revoke_max_grants
+        kicked, pending = await revoke_max_grants(grants)
+    elif grants and bot.bot_token_enc and lead.telegram_id:
         try:
             from aiogram import Bot
 
@@ -4144,8 +4197,8 @@ async def revoke_lead_access_endpoint(bot_id: int, lead_id: int, request: Reques
             logger.warning("Telegram bot on access revoke error: %s", exc)
 
     return {
-        "status": "ok",
-        "message": "Доступ клиента отозван",
+        "status": "partial" if pending else "ok",
+        "message": "Повторяем отзыв доступа в MAX." if pending else "Доступ клиента отозван",
         "revokedGrants": len(grants),
         "removedFromChats": kicked,
     }
@@ -4320,14 +4373,18 @@ async def terminate_lead_subscription_endpoint(bot_id: int, lead_id: int, paymen
 
     from services.subscription_access import revoke_subscription_chat_access
 
-    removed, pending = await revoke_subscription_chat_access(
-        bot.bot_token_enc, telegram_id, grants, protected_chats,
-        getattr(request.app.state, "session", None),
-    )
+    if getattr(bot, "platform", None) == "max":
+        from services.max_access import revoke_max_grants
+        removed, pending = await revoke_max_grants(grants)
+    else:
+        removed, pending = await revoke_subscription_chat_access(
+            bot.bot_token_enc, telegram_id, grants, protected_chats,
+            getattr(request.app.state, "session", None),
+        )
     return {
         "status": "partial" if pending else "ok",
         "message": (
-            "Подписка прекращена. Telegram не подтвердил отзыв части доступов. Проверьте права бота и повторите отзыв."
+            "Подписка прекращена. Мессенджер не подтвердил отзыв части доступов. Проверьте права бота и повторите отзыв."
             if pending else "Подписка прекращена, доступ отозван. Оплата сохранена."
         ),
         "removedFromChats": removed,

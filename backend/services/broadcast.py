@@ -238,9 +238,12 @@ async def _send_pending_chunk(
             await mark_recipients_batch_failed(failed_batch, broadcast_id)
             failed_batch = []
 
+    from services.max_api import MaxAPI
     for recipient in chunk:
         try:
-            if media_assets:
+            if isinstance(bot, MaxAPI):
+                await bot.send_message(recipient.telegram_id, text, buttons=keyboard)
+            elif media_assets:
                 await _deliver_media_then_text(
                     bot, recipient.telegram_id, media_assets, text, keyboard=keyboard
                 )
@@ -287,7 +290,8 @@ async def run_broadcast_sending(broadcast_id: UUID, bot_session: AiohttpSession 
         return broadcast.status
 
     bot_config: BotConfig | None = await get_bot_by_id(broadcast.bot_id)
-    if bot_config is None or not bot_config.bot_token_enc:
+    is_max = getattr(bot_config, "platform", None) == "max"
+    if bot_config is None or (not is_max and not bot_config.bot_token_enc):
         logger.error("Рассылка %s: у бота нет токена, помечаем failed", broadcast_id)
         for recipient in await get_pending_recipients(broadcast_id, limit=500):
             await mark_recipient_failed(
@@ -305,17 +309,34 @@ async def run_broadcast_sending(broadcast_id: UUID, bot_session: AiohttpSession 
             logger.warning("SSE: ошибка отправки статуса рассылки: %s", exc)
         return final_status
 
-    token = crypto.decrypt(bot_config.bot_token_enc)
-    bot = Bot(
-        token=token,
-        session=bot_session or _get_session(),
-        default=DefaultBotProperties(parse_mode="HTML"),
-    )
-    # Текст рассылки может содержать HTML из композера (жирный/курсив/ссылки).
-    # Санитизируем до недопустимых Telegram-тегов и отправляем одним текстом.
-    text = to_telegram_html(broadcast.text)
-    keyboard = await _broadcast_keyboard(broadcast, bot_config)
-    media_assets = await get_broadcast_media(broadcast)
+    if is_max:
+        from services.max_access import max_client
+        from services.max_dialog import _plain_text
+        bot = await max_client(bot_config.id)
+        text = _plain_text(broadcast.text)
+        from services.max_dialog import _callback, _http_url, _link
+        keyboard = []
+        button = broadcast.button or {}
+        if button.get("type") == "consult" and _http_url(button.get("url")):
+            keyboard = [[_link(button.get("text") or "Написать автору", button["url"])]]
+        elif button.get("type") == "tariffs":
+            keyboard = [
+                [_callback(_tariff_button_label(t), f"tariff:{t['id']}")]
+                for t in _selected_broadcast_tariffs(broadcast, bot_config)
+            ] or [[_callback("Выбрать тариф", "tariffs")]]
+        media_assets = []
+    else:
+        token = crypto.decrypt(bot_config.bot_token_enc)
+        bot = Bot(
+            token=token,
+            session=bot_session or _get_session(),
+            default=DefaultBotProperties(parse_mode="HTML"),
+        )
+        # Текст рассылки может содержать HTML из композера (жирный/курсив/ссылки).
+        # Санитизируем до недопустимых Telegram-тегов и отправляем одним текстом.
+        text = to_telegram_html(broadcast.text)
+        keyboard = await _broadcast_keyboard(broadcast, bot_config)
+        media_assets = await get_broadcast_media(broadcast)
     try:
         while True:
             chunk = await get_pending_recipients(broadcast_id, BROADCAST_CHUNK_SIZE)

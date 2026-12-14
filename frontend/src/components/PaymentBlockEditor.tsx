@@ -20,7 +20,7 @@ import { TariffDescriptionEditor } from './TariffDescriptionEditor';
 import { TariffEditorModal } from './sheets/TariffEditorModal';
 import { getFileTypeInfo } from './common/DocumentThumbnail';
 import { apiService } from '../services/api';
-import type { FunnelNode, Tariff } from '../types';
+import type { BotPlatform, FunnelNode, Tariff } from '../types';
 import type { TariffItem } from '../types/tariff';
 import {
   mapBackendTariff,
@@ -34,6 +34,7 @@ import {
 interface PaymentBlockEditorProps {
   node?: FunnelNode;
   botId?: string;
+  platform?: BotPlatform;
   onChange: <K extends keyof FunnelNode>(field: K, value: FunnelNode[K]) => void;
   paymentMode: 'auto' | 'application' | 'hybrid';
   onPaymentModeChange: (mode: 'auto' | 'application' | 'hybrid') => void;
@@ -41,7 +42,7 @@ interface PaymentBlockEditorProps {
   managerText: string;
   onManagerUrlChange: (v: string) => void;
   onManagerTextChange: (v: string) => void;
-  onUploadPaymentMedia: (file: File) => Promise<void>;
+  onUploadPaymentMedia?: (file: File) => Promise<void>;
   onUploadLargePaymentMedia?: (file?: File) => void;
   onRemovePaymentMedia: (assetId?: string) => void;
   onReorderPaymentMedia?: (newAssets: import('../types').NodeMediaAsset[]) => void;
@@ -62,6 +63,7 @@ function formatNumber(num: number | undefined | null): string {
 export const PaymentBlockEditor: React.FC<PaymentBlockEditorProps> = ({
   node,
   botId,
+  platform,
   onChange,
   paymentMode,
   onPaymentModeChange: _onPaymentModeChange,
@@ -825,6 +827,7 @@ export const PaymentBlockEditor: React.FC<PaymentBlockEditorProps> = ({
           onSave={handleSaveModalTariff}
           tariff={editingTariff}
           botId={botId || ''}
+          platform={platform}
         />
       )}
     </div>

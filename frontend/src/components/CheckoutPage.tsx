@@ -5,6 +5,7 @@ interface CheckoutInfo {
   payment_id: string;
   bot_name: string;
   bot_username: string | null;
+  platform?: "telegram" | "max";
   tariff_name: string;
   tariff_description: string;
   tariff_description_html: string;
@@ -198,6 +199,8 @@ export function CheckoutPage() {
   }
 
   if (isPaid) {
+    const botDomain = data.platform === "max" ? "max.ru" : "t.me";
+    const username = data.bot_username?.replace(/^@/, "");
     return (
       <div className="min-h-screen bg-slate-50 flex items-center justify-center p-4">
         <div className="max-w-md w-full bg-white rounded-3xl p-8 shadow-sm border border-slate-200 text-center space-y-5">
@@ -210,9 +213,9 @@ export function CheckoutPage() {
               Тариф «{data.tariff_name}» уже активирован. Электронный чек отправлен на указанную почту.
             </p>
           </div>
-          {data.bot_username && (
+          {username && (
             <a
-              href={`https://t.me/${data.bot_username}`}
+              href={`https://${botDomain}/${encodeURIComponent(username)}`}
               className="inline-flex items-center justify-center w-full py-3 px-6 bg-blue-600 hover:bg-blue-700 text-white font-medium rounded-xl transition-colors text-sm"
             >
               Вернуться в бота

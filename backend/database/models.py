@@ -123,6 +123,7 @@ class BotConfig(Base):
     )
 
     # Настройки Telegram бота Зашифрованный Fernet токен
+    platform: Mapped[str] = mapped_column(String(16), default="telegram", server_default="telegram")
     bot_token_enc: Mapped[Optional[bytes]] = mapped_column(nullable=True)
     tg_bot_id: Mapped[Optional[int]] = mapped_column(
         BigInteger, unique=True, index=True, nullable=True

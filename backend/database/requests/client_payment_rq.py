@@ -114,6 +114,7 @@ async def create_client_payment(
     provider: str,
     tariff: dict[str, Any],
     invoice_batch_id: uuid.UUID | None = None,
+    idempotence_key: str | None = None,
 ) -> ClientPayment:
     amount = Decimal(str(tariff["price"])).quantize(Decimal("0.01"))
     payment = ClientPayment(
@@ -126,9 +127,43 @@ async def create_client_payment(
         tariff_snapshot=jsonable_encoder(tariff),
         amount=amount,
         provider=provider.casefold(),
-        idempotence_key=str(uuid.uuid4()),
+        idempotence_key=idempotence_key or str(uuid.uuid4()),
     )
     async with async_session() as session:
+        if idempotence_key:
+            from sqlalchemy.dialects.postgresql import insert
+
+            existing_or_new = await session.scalar(
+                insert(ClientPayment)
+                .values(
+                    bot_id=payment.bot_id,
+                    lead_id=payment.lead_id,
+                    invoice_batch_id=payment.invoice_batch_id,
+                    tariff_id=payment.tariff_id,
+                    tariff_snapshot=payment.tariff_snapshot,
+                    amount=payment.amount,
+                    provider=payment.provider,
+                    idempotence_key=idempotence_key,
+                )
+                .on_conflict_do_nothing(index_elements=[ClientPayment.idempotence_key])
+                .returning(ClientPayment)
+            )
+            if existing_or_new is None:
+                existing_or_new = await session.scalar(
+                    select(ClientPayment).where(
+                        ClientPayment.idempotence_key == idempotence_key
+                    )
+                )
+            if (
+                existing_or_new is None
+                or existing_or_new.bot_id != bot_id
+                or existing_or_new.lead_id != lead_id
+                or existing_or_new.tariff_id != payment.tariff_id
+                or existing_or_new.provider != payment.provider
+            ):
+                raise ClientPaymentInvariantError("Idempotence key conflicts with the local order")
+            await session.commit()
+            return existing_or_new
         session.add(payment)
         await session.commit()
         await session.refresh(payment)

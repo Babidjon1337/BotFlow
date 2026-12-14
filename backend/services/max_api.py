@@ -52,6 +52,53 @@ class MaxAPI:
         """Return bot identity from GET /me."""
         return await self._request("GET", "/me")
 
+    async def set_webhook(
+        self, url: str, secret: str, update_types: list[str]
+    ) -> None:
+        payload = await self._request(
+            "POST",
+            "/subscriptions",
+            json={"url": url, "secret": secret, "update_types": update_types},
+        )
+        if payload.get("success") is not True:
+            raise MaxAPIError("MAX did not confirm the webhook subscription")
+
+    async def delete_webhook(self, url: str) -> None:
+        payload = await self._request("DELETE", "/subscriptions", params={"url": url})
+        if payload.get("success") is not True:
+            raise MaxAPIError("MAX did not confirm the webhook removal")
+
+    async def send_message(
+        self,
+        user_id: int,
+        text: str,
+        buttons: list[list[dict[str, Any]]] | None = None,
+        *,
+        format: str | None = None,
+    ) -> dict[str, Any]:
+        body: dict[str, Any] = {"text": text}
+        if format is not None:
+            body["format"] = format
+        if buttons:
+            body["attachments"] = [
+                {"type": "inline_keyboard", "payload": {"buttons": buttons}}
+            ]
+        return await self._request("POST", "/messages", params={"user_id": int(user_id)}, json=body)
+
+    async def answer_callback(self, callback_id: str) -> dict[str, Any]:
+        return await self._request(
+            "POST", "/answers", params={"callback_id": callback_id}, json={}
+        )
+
+    async def get_chat(self, chat_id: int) -> dict[str, Any]:
+        return await self._request("GET", f"/chats/{int(chat_id)}")
+
+    async def get_membership(self, chat_id: int) -> dict[str, Any]:
+        membership = await self._request("GET", f"/chats/{int(chat_id)}/members/me")
+        if type(membership.get("user_id")) is not int or type(membership.get("is_admin")) is not bool:
+            raise MaxAPIError("MAX returned invalid bot membership")
+        return membership
+
     async def is_member(self, chat_id: int, user_id: int) -> bool:
         """Check membership using GET /chats/{id}/members?user_ids={id}."""
         payload = await self._request(
@@ -59,13 +106,13 @@ class MaxAPI:
             f"/chats/{int(chat_id)}/members",
             params={"user_ids": [int(user_id)]},
         )
-        members = payload.get("members", [])
-        if not isinstance(members, list):
-            raise MaxAPIError("MAX returned an invalid members list", payload=payload)
-        return any(
-            isinstance(member, dict) and member.get("user_id") == int(user_id)
+        members = payload.get("members")
+        if not isinstance(members, list) or any(
+            not isinstance(member, dict) or type(member.get("user_id")) is not int
             for member in members
-        )
+        ):
+            raise MaxAPIError("MAX returned an invalid members list", payload=payload)
+        return any(member["user_id"] == int(user_id) for member in members)
 
     async def add_member(self, chat_id: int, user_id: int) -> dict[str, Any]:
         """Add one member; raises with failed IDs if MAX reports partial failure."""

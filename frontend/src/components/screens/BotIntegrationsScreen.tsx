@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
 import { BadgeCheck, Check, Copy, ExternalLink, FileText, KeyRound, RefreshCw, Send, Settings2, Trash2, Upload } from 'lucide-react';
-import type { BotConfig, PaymentProvider } from '../../types';
+import type { BotConfig, BotPlatform, PaymentProvider } from '../../types';
 import { Button } from '../ui/button';
 import { PageHeader } from '../common/PageHeader';
 import { StatusBadge } from '../common/StatusBadge';
@@ -66,7 +66,7 @@ function TelegramGlyph({ active }: { active: boolean }) {
 
 /**
  * Интеграции бота — единый центр подключений:
- * 1. Платформы: Telegram (токен) + VK/MAX «скоро».
+ * 1. Подключение Telegram или MAX.
  * 2. Касса: ЮKassa / Robokassa с инструкцией по ключам и webhook.
  * 3. Подключение: после сохранения токена/кассы — кнопка «Открыть бота → START».
  * 4. Оферта.
@@ -75,6 +75,9 @@ export function BotIntegrationsScreen({ bot }: BotIntegrationsScreenProps) {
   const { setAppState, setToastMessage, setToastType, isAdmin } = useAppState();
   const [isSyncing, setIsSyncing] = useState(false);
   const hasToken = Boolean(bot.username && bot.username !== '@unknown');
+  const isMax = bot.platform === 'max';
+  const hasTelegram = hasToken && !isMax;
+  const telegramReady = hasTelegram && bot.mediaSyncDone;
   const hasCashier = Boolean(bot.hasPaymentCredentials);
   const cashierName = bot.paymentProvider
     ? PROVIDERS.find((p) => p.id === bot.paymentProvider)?.name ?? bot.paymentProvider
@@ -84,7 +87,7 @@ export function BotIntegrationsScreen({ bot }: BotIntegrationsScreenProps) {
   const cashierSectionRef = useRef<HTMLElement | null>(null);
   const [highlightedBlock, setHighlightedBlock] = useState<IntegrationTarget | null>(null);
 
-  const [tokenFormOpen, setTokenFormOpen] = useState(false);
+  const [tokenPlatform, setTokenPlatform] = useState<BotPlatform | null>(null);
   const [webhookCopied, setWebhookCopied] = useState(false);
 
   /** URL webhook для платёжек: даёт бэкенд (WEBHOOK_URL + provider + tg_bot_id). */
@@ -114,7 +117,7 @@ export function BotIntegrationsScreen({ bot }: BotIntegrationsScreenProps) {
   const [isSavingOffer, setIsSavingOffer] = useState(false);
   const [offerError, setOfferError] = useState<string | null>(null);
   const [offerSaved, setOfferSaved] = useState(false);
-  const [offerMode, setOfferMode] = useState<'file' | 'url'>('file');
+  const [offerMode, setOfferMode] = useState<'file' | 'url'>(isMax ? 'url' : 'file');
   const [isUploadingOfferFile, setIsUploadingOfferFile] = useState(false);
   const offerFileInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -130,15 +133,8 @@ export function BotIntegrationsScreen({ bot }: BotIntegrationsScreenProps) {
       setHighlightedBlock(target);
 
       if (target === 'platform') {
-        if (!hasToken) {
-          setTokenFormOpen(true);
-        }
         const scrollTimer = window.setTimeout(() => {
           platformSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
-          if (!hasToken) {
-            const input = document.getElementById('tg-token');
-            input?.focus();
-          }
         }, 120);
         const highlightTimer = window.setTimeout(() => {
           setHighlightedBlock(null);
@@ -201,25 +197,38 @@ export function BotIntegrationsScreen({ bot }: BotIntegrationsScreenProps) {
     return () => {
       window.removeEventListener('botflow_integration_focus', onCustomEvent);
     };
-  }, [hasToken, hasCashier, selectedProvider]);
+  }, [hasCashier, selectedProvider]);
+
+  const openTokenForm = (platform: BotPlatform) => {
+    setTokenPlatform((current) => current === platform ? null : platform);
+    setToken('');
+    setTokenError(null);
+  };
 
   const saveToken = async () => {
-    if (!token.trim() || isSavingToken) return;
+    if (!tokenPlatform || !token.trim() || isSavingToken) return;
     setIsSavingToken(true);
     setTokenError(null);
     try {
       const { apiService: api } = await import('../../services/api');
-      const updatedApiBot = await api.updateBot(bot.id, { token: token.trim() });
+      let updatedApiBot;
+      if (tokenPlatform === 'max') {
+        const connection = await api.connectMax(bot.id, token.trim());
+        if (!connection.connected) throw new Error('Не удалось подключить MAX.');
+        updatedApiBot = await api.getBot(bot.id);
+      } else {
+        updatedApiBot = await api.updateBot(bot.id, { token: token.trim() });
+      }
       const mapped = mapApiBot(updatedApiBot);
       setAppState((prev) => ({
         ...prev,
         bots: prev.bots.map((b) => (b.id === mapped.id ? mapped : b)),
         activeBot: prev.activeBot?.id === mapped.id ? mapped : prev.activeBot,
       }));
-      setTokenFormOpen(false);
+      setTokenPlatform(null);
       setToken('');
       setToastType('success');
-      setToastMessage('Токен Telegram успешно сохранён');
+      setToastMessage(tokenPlatform === 'max' ? 'Токен MAX успешно сохранён' : 'Токен Telegram успешно сохранён');
     } catch (error) {
       setTokenError(error instanceof Error ? error.message : 'Не удалось сохранить токен.');
     } finally {
@@ -404,29 +413,29 @@ export function BotIntegrationsScreen({ bot }: BotIntegrationsScreenProps) {
           className={`col-span-2 flex flex-col items-center rounded-[16px] border p-3 text-center transition-all duration-500 sm:col-span-1 sm:p-4 ${
             highlightedBlock === 'platform'
               ? 'border-primary ring-2 ring-primary/40 bg-accent/40 shadow-sm'
-              : hasToken
-                ? bot.mediaSyncDone
+              : hasTelegram
+                ? telegramReady
                   ? 'border-primary/20 bg-card shadow-sm'
                   : 'border-primary/40 bg-primary/5 shadow-sm'
                 : 'border-border bg-card'
           }`}
         >
-          <span className={`flex size-12 shrink-0 items-center justify-center rounded-[14px] [&_svg]:size-7 sm:size-[84px] sm:rounded-[18px] sm:[&_svg]:size-[56px] ${hasToken ? 'bg-[#229ED9] shadow-sm' : 'bg-muted'}`}>
-            <TelegramGlyph active={hasToken} />
+          <span className={`flex size-12 shrink-0 items-center justify-center rounded-[14px] [&_svg]:size-7 sm:size-[84px] sm:rounded-[18px] sm:[&_svg]:size-[56px] ${hasTelegram ? 'bg-[#229ED9] shadow-sm' : 'bg-muted'}`}>
+            <TelegramGlyph active={hasTelegram} />
           </span>
-          <h3 className={`mt-1.5 text-body-sm font-bold sm:mt-2.5 sm:text-body ${hasToken ? '' : 'text-fg-tertiary'}`}>Telegram</h3>
-          {hasToken ? (
+          <h3 className={`mt-1.5 text-body-sm font-bold sm:mt-2.5 sm:text-body ${hasTelegram ? '' : 'text-fg-tertiary'}`}>Telegram</h3>
+          {hasTelegram ? (
             <p className="mt-0.5 w-full truncate text-micro text-fg-secondary">{bot.username}</p>
           ) : (
             <p className="mt-0.5 text-micro text-fg-tertiary">Токен @BotFather</p>
           )}
           <div className="mt-1 sm:mt-2">
             <StatusBadge
-              tone={bot.mediaSyncDone ? 'success' : hasToken ? 'warning' : 'neutral'}
+              tone={telegramReady ? 'success' : hasTelegram ? 'warning' : 'neutral'}
               label={
-                bot.mediaSyncDone ? (
+                telegramReady ? (
                   'Активен'
-                ) : hasToken ? (
+                ) : hasTelegram ? (
                   <>
                     <span className="sm:hidden">Ожидает</span>
                     <span className="hidden sm:inline">Ожидает /start</span>
@@ -437,16 +446,17 @@ export function BotIntegrationsScreen({ bot }: BotIntegrationsScreenProps) {
               }
             />
           </div>
-          <div className="mt-3 flex w-full flex-wrap items-center justify-center gap-2">
+          {!isMax && <div className="mt-3 flex w-full flex-wrap items-center justify-center gap-2">
             <button
               type="button"
-              onClick={() => { setTokenFormOpen((open) => !open); setToken(''); setTokenError(null); }}
+              onClick={() => openTokenForm('telegram')}
+              disabled={isSavingToken}
               className="inline-flex min-h-11 w-full items-center justify-center gap-2 rounded-xl bg-primary px-3 py-2 text-sm font-semibold text-white transition-colors hover:bg-primary-hover"
             >
               <KeyRound className="size-3 shrink-0" aria-hidden="true" />
-              <span>{hasToken ? 'Изменить токен' : 'Подключить Telegram'}</span>
+              <span>{hasTelegram ? 'Изменить токен' : 'Подключить Telegram'}</span>
             </button>
-            {hasToken && (
+            {hasTelegram && (
               <button
                 type="button"
                 onClick={() => void handleManualSync()}
@@ -458,45 +468,70 @@ export function BotIntegrationsScreen({ bot }: BotIntegrationsScreenProps) {
                 <span>{isSyncing ? 'Синхр…' : 'Синхр.'}</span>
               </button>
             )}
-          </div>
+          </div>}
         </article>
 
-        {(['vk', 'max'] as const).map(platform => (
-          <article
-            key={platform}
-            aria-disabled
-            className="flex flex-col items-center rounded-[16px] border border-dashed border-border-strong bg-card p-2 text-center sm:p-4"
-          >
-            <span className="flex size-12 shrink-0 items-center justify-center rounded-[14px] bg-muted [&_img]:size-7 sm:size-[84px] sm:rounded-[18px] sm:[&_img]:size-16">
-              <PlatformGlyph platform={platform} size={64} className="opacity-60" />
-            </span>
-            <h3 className="mt-1.5 text-body-sm font-bold text-fg-tertiary sm:mt-2.5 sm:text-body">
-              {{ vk: 'VK', max: 'MAX' }[platform]}
-            </h3>
-            <p className="mt-0.5 text-micro text-fg-tertiary">Свои ключи</p>
-            <div className="mt-1 sm:mt-2">
-              <span className="rounded-full bg-muted px-2 py-0.5 text-micro font-medium text-fg-tertiary">скоро</span>
-            </div>
-          </article>
-        ))}
+        <article className="flex flex-col items-center rounded-[16px] border border-border bg-card p-3 text-center sm:p-4">
+          <span className="flex size-12 shrink-0 items-center justify-center rounded-[14px] bg-muted [&_img]:size-7 sm:size-[84px] sm:rounded-[18px] sm:[&_img]:size-16">
+            <PlatformGlyph platform="max" size={64} connected={isMax} />
+          </span>
+          <h3 className="mt-1.5 text-body-sm font-bold sm:mt-2.5 sm:text-body">MAX</h3>
+          <p className="mt-0.5 w-full truncate text-micro text-fg-secondary">
+            {isMax && hasToken ? bot.username : 'Токен бота MAX'}
+          </p>
+          <div className="mt-1 sm:mt-2">
+            <StatusBadge tone={isMax && hasToken ? 'success' : 'neutral'} label={isMax && hasToken ? 'Подключён' : 'Не подключён'} />
+          </div>
+          {!hasTelegram && (
+            <button
+              type="button"
+              disabled={isSavingToken}
+              onClick={() => openTokenForm('max')}
+              className="mt-3 inline-flex min-h-11 w-full items-center justify-center gap-2 rounded-xl bg-primary px-3 py-2 text-sm font-semibold text-white transition-colors hover:bg-primary-hover"
+            >
+              <KeyRound className="size-3 shrink-0" aria-hidden="true" />
+              {isMax && hasToken ? 'Изменить токен' : 'Подключить MAX'}
+            </button>
+          )}
+          {isMax && bot.botUrl && (
+            <a href={bot.botUrl} target="_blank" rel="noreferrer" className="mt-2 text-micro font-medium text-primary hover:underline">
+              Открыть бота
+            </a>
+          )}
+        </article>
+        <article
+          aria-disabled
+          className="flex flex-col items-center rounded-[16px] border border-dashed border-border-strong bg-card p-2 text-center sm:p-4"
+        >
+          <span className="flex size-12 shrink-0 items-center justify-center rounded-[14px] bg-muted [&_img]:size-7 sm:size-[84px] sm:rounded-[18px] sm:[&_img]:size-16">
+            <PlatformGlyph platform="vk" size={64} className="opacity-60" />
+          </span>
+          <h3 className="mt-1.5 text-body-sm font-bold text-fg-tertiary sm:mt-2.5 sm:text-body">
+            VK
+          </h3>
+          <p className="mt-0.5 text-micro text-fg-tertiary">Свои ключи</p>
+          <div className="mt-1 sm:mt-2">
+            <span className="rounded-full bg-muted px-2 py-0.5 text-micro font-medium text-fg-tertiary">скоро</span>
+          </div>
+        </article>
       </section>
 
       {/* Форма токена — под рядом платформ, чтобы не растягивать карточки */}
-      {tokenFormOpen && (
+      {tokenPlatform && (
         <div className="rounded-[16px] border border-border bg-card p-4 sm:p-5">
-          <label htmlFor="tg-token" className="block text-body-sm font-medium text-fg-primary">
-            {hasToken ? 'Новый токен от @BotFather' : 'Токен от @BotFather'}
+          <label htmlFor="bot-platform-token" className="block text-body-sm font-medium text-fg-primary">
+            {tokenPlatform === 'max' ? 'Токен бота MAX' : hasTelegram ? 'Новый токен от @BotFather' : 'Токен от @BotFather'}
           </label>
           <input
-            id="tg-token"
+            id="bot-platform-token"
             type="password"
             value={token}
             onChange={(event) => { setToken(event.target.value); setTokenError(null); }}
-            placeholder="123456789:AA…"
+            placeholder={tokenPlatform === 'max' ? undefined : '123456789:AA…'}
             autoComplete="off"
             className="input mt-2 w-full"
           />
-          {hasToken && (
+          {hasTelegram && (
             <p className="mt-2 text-meta text-warning">
               При смене токена медиа воронки сбросятся — их нужно будет загрузить заново.
             </p>
@@ -515,7 +550,8 @@ export function BotIntegrationsScreen({ bot }: BotIntegrationsScreenProps) {
             </Button>
             <button
               type="button"
-              onClick={() => { setTokenFormOpen(false); setToken(''); setTokenError(null); }}
+              onClick={() => { setTokenPlatform(null); setToken(''); setTokenError(null); }}
+              disabled={isSavingToken}
               className="text-body-sm font-semibold text-fg-tertiary hover:text-fg-secondary"
             >
               Отмена
@@ -525,7 +561,7 @@ export function BotIntegrationsScreen({ bot }: BotIntegrationsScreenProps) {
       )}
 
       {/* Шаг START / Синхронизация — стильный блок с действиями для пользователя и администратора */}
-      {hasToken && !bot.mediaSyncDone && (
+      {hasTelegram && !bot.mediaSyncDone && (
         <div className="relative overflow-hidden rounded-[18px] border border-border bg-card p-4 sm:p-5 shadow-sm">
           <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
             <div className="flex items-start gap-3.5 min-w-0">
@@ -853,7 +889,7 @@ export function BotIntegrationsScreen({ bot }: BotIntegrationsScreenProps) {
           ) : (
             /* Если оферты нет: выбор режима (что-то одно — Файл или Ссылка) */
             <div className="mt-3">
-              <div className="flex items-center gap-1.5 rounded-xl bg-[var(--color-surface-2)] p-1 w-fit">
+              {!isMax && <div className="flex items-center gap-1.5 rounded-xl bg-[var(--color-surface-2)] p-1 w-fit">
                 <button
                   type="button"
                   onClick={() => { setOfferMode('file'); setOfferError(null); }}
@@ -876,9 +912,9 @@ export function BotIntegrationsScreen({ bot }: BotIntegrationsScreenProps) {
                 >
                   🔗 Указать ссылку
                 </button>
-              </div>
+              </div>}
 
-              {offerMode === 'file' ? (
+              {!isMax && offerMode === 'file' ? (
                 <div className="mt-3">
                   <Button
                     size="md"

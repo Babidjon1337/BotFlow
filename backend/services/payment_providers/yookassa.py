@@ -7,6 +7,7 @@ from typing import Any, Mapping, Optional
 import uuid
 
 import httpx
+from services.messenger_urls import bot_link, payment_callback
 
 from services.payment_providers.base import (
     ChargeResult,
@@ -70,8 +71,7 @@ class YooKassaProvider(PaymentProvider):
         if not shop_id or not secret_key:
             raise ValueError("Учетные данные ЮKassa не настроены для этого бота.")
 
-        clean_username = getattr(bot_config, "username", "").lstrip("@")
-        fallback_return = f"https://t.me/{clean_username}" if clean_username else "https://t.me/telegram"
+        fallback_return = bot_link(bot_config) or "https://t.me/telegram"
         effective_return = return_url or fallback_return
 
         is_recurring = (
@@ -106,7 +106,7 @@ class YooKassaProvider(PaymentProvider):
         from config import WEBHOOK_URL
         if WEBHOOK_URL:
             payload["notification_url"] = (
-                f"{WEBHOOK_URL.rstrip('/')}/webhook/payments/yookassa/{bot_config.tg_bot_id}"
+                payment_callback(WEBHOOK_URL, "yookassa", bot_config)
             )
 
         async with httpx.AsyncClient(timeout=15.0) as client:

@@ -5,6 +5,7 @@ import hashlib
 import hmac
 import uuid
 import httpx
+from services.messenger_urls import bot_link, payment_callback
 from typing import Any, Optional
 from urllib.parse import urlencode
 from prodamuspy import ProdamusPy
@@ -374,9 +375,7 @@ async def _create_yookassa_link(
         "confirmation": {
             "type": "redirect",
             "return_url": (
-                f"https://t.me/{bot_config.username}"
-                if bot_config.username
-                else "https://t.me/telegram"
+                bot_link(bot_config) or "https://t.me/telegram"
             ),
         },
         "description": provider_description,
@@ -404,7 +403,7 @@ async def _create_yookassa_link(
     # shop-wide notification URL configured in the YooKassa dashboard.
     if WEBHOOK_URL:
         payload["notification_url"] = (
-            f"{WEBHOOK_URL.rstrip('/')}/webhook/payments/yookassa/{bot_config.tg_bot_id}"
+            payment_callback(WEBHOOK_URL, "yookassa", bot_config)
         )
     # We don't force 'sber_bnpl' anymore. Users can choose it on the YooKassa checkout page natively.
 
@@ -695,8 +694,7 @@ async def _create_prodamus_link(
             data["recurring_period"] = str(period)
             data["subscription_period"] = str(period)
     if getattr(bot_config, "username", None):
-        clean_username = bot_config.username.lstrip("@")
-        bot_url = f"https://t.me/{clean_username}"
+        bot_url = bot_link(bot_config)
         data["url_success"] = bot_url
         data["url_return"] = bot_url
 

@@ -8,6 +8,10 @@ from services.bot_lifecycle import LEGACY_STATUS_BY_LIFECYCLE
 from config import ADMIN_TELEGRAM_IDS
 
 
+class BotPlatformConflict(Exception):
+    """The bot already has an integration with another platform."""
+
+
 async def get_bot_by_id(id: int) -> BotConfig | None:
     """Запрашивает конфигурацию бота по его внутреннему ID вместе с владельцем."""
     async with async_session() as session:
@@ -151,7 +155,7 @@ async def get_bot_subscriptions_due_for_renewal(
                 BotConfig.has_lifetime_license.is_(False),
                 User.is_disabled.is_(False),
                 User.is_vip_permanent.is_(False),
-                BotConfig.bot_token_enc.is_not(None),
+                or_(BotConfig.platform == "max", BotConfig.bot_token_enc.is_not(None)),
                 or_(User.subscription_ends_at.is_(None), User.subscription_ends_at <= effective_now),
             )
             .order_by(BotSubscription.next_retry_at.asc())
@@ -347,9 +351,11 @@ async def create_bot_config(
 async def update_bot_config(bot_id: int, **kwargs: Any) -> BotConfig | None:
     """Обновляет поля конфигурации бота."""
     async with async_session() as session:
-        bot = await session.get(BotConfig, bot_id)
+        bot = await session.get(BotConfig, bot_id, with_for_update=True)
         if not bot:
             return None
+        if bot.platform == "max" and (kwargs.get("tg_bot_id") or kwargs.get("bot_token_enc")):
+            raise BotPlatformConflict("Bot already has a MAX connection")
         for key, val in kwargs.items():
             if hasattr(bot, key):
                 setattr(bot, key, val)

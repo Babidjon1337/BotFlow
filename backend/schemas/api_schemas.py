@@ -180,6 +180,7 @@ class GatewayConnectionCreateRequest(BaseModel):
 
 
 class BotApiResponse(BaseModel):
+    platform: str = "telegram"
     id: int
     display_name: str = Field(..., alias="displayName")
     username: Optional[str] = None
@@ -234,6 +235,15 @@ class BotApiResponse(BaseModel):
             if payment_webhook_base_url and bot.payment_provider and bot.tg_bot_id
             else None
         )
+        platform = getattr(bot, "platform", None) or "telegram"
+        if platform == "max":
+            base = payment_webhook_base_url.rstrip("/")
+            bot_url = f"https://max.ru/{bot.username.lstrip('@')}" if bot.username else None
+            webhook_url = f"{base}/webhook/max/{bot.id}" if base else None
+            payment_webhook_url = (
+                f"{base}/webhook/max-payments/{bot.payment_provider}/{bot.id}"
+                if base and bot.payment_provider else None
+            )
         created_str = bot.created_at.isoformat() if hasattr(bot, "created_at") and bot.created_at else None
         token_preview = None
         try:
@@ -266,6 +276,7 @@ class BotApiResponse(BaseModel):
             has_lifetime_license=getattr(bot, "has_lifetime_license", False),
             payment_provider=bot.payment_provider,
             has_payment_credentials=bool(getattr(bot, "payment_creds_enc", None)),
+            platform=platform,
             token_preview=token_preview,
             payment_credentials_preview=_payment_credentials_preview(getattr(bot, "payment_creds_enc", None)),
             payment_webhook_url=payment_webhook_url,

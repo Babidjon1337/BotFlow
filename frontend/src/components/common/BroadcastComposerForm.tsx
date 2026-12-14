@@ -1,3 +1,4 @@
+import { useAppState } from '../../providers/AppStateProvider';
 import { useCallback, useState, useEffect } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
 import {
@@ -134,6 +135,7 @@ export function BroadcastComposerForm({
   const scheduledIso = scheduleMode === 'later' ? toIsoOrNull(scheduleAt) : null;
   const scheduleEmpty = scheduleMode === 'later' && !scheduleAt;
   const mediaPendingLocal = pendingFiles.length > 0;
+  const isMax = useAppState().appState.bots.find(bot => bot.id === botId)?.platform === 'max';
   const hasMediaAttached = assetIds.length > 0 || pendingFiles.length > 0;
   const maxLimit = hasMediaAttached ? 1024 : 4096;
   const plainLength = getPlainTextLength(text);
@@ -208,6 +210,7 @@ export function BroadcastComposerForm({
   }, [assetIds.length, pendingFiles.length]);
 
   useEffect(() => {
+    if (isMax) return;
     const handlePaste = (e: ClipboardEvent) => {
       if (e.defaultPrevented) return;
       const mediaFiles = getMediaFilesFromClipboard(e);
@@ -219,7 +222,7 @@ export function BroadcastComposerForm({
 
     window.addEventListener('paste', handlePaste);
     return () => window.removeEventListener('paste', handlePaste);
-  }, [addFiles]);
+  }, [addFiles, isMax]);
 
   const removePending = (index: number) => {
     setPendingFiles((prev) => {
@@ -308,7 +311,7 @@ export function BroadcastComposerForm({
     <div className="flex flex-col min-h-full flex-1">
       <div className="space-y-4 flex-1">
         {/* ── Медиа: компактные чипы 64px + плитка «+» ── */}
-      <div>
+      {!isMax && <div>
         <div className="flex items-center justify-between">
           <p className="text-micro font-medium uppercase tracking-wide text-fg-tertiary">
             Фото и видео
@@ -399,7 +402,7 @@ export function BroadcastComposerForm({
             event.target.value = '';
           }}
         />
-      </div>
+      </div>}
 
       {/* ── Текст с форматированием Telegram ── */}
       <div>

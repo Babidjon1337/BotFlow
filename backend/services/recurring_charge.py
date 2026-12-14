@@ -108,7 +108,8 @@ async def execute_recurring_charge(
         )
 
         # Extend chat access grant if bound to initial payment
-        if updated_sub.status != "terminated" and subscription.initial_payment_id:
+        if (updated_sub.status != "terminated" and subscription.initial_payment_id
+                and getattr(bot_config, "platform", None) != "max"):
             try:
                 await extend_chat_access_grants_for_payment(subscription.initial_payment_id)
             except Exception as e:

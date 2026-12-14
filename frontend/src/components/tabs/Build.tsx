@@ -902,7 +902,7 @@ export const Build = ({ onNavigateToCreateTariff }: BuildProps = {}) => {
       <EmptyBotState
         onCreateBot={onCreateBot}
         title="Воронка недоступна"
-        description="Чтобы настроить структуру воронки, необходимо подключить Telegram-бота."
+        description="Чтобы настроить структуру воронки, необходимо подключить бота."
       />
     );
   }
@@ -1102,8 +1102,8 @@ export const Build = ({ onNavigateToCreateTariff }: BuildProps = {}) => {
                     mediaAssetId={getBlock("start")?.mediaAssetId}
                     mediaType={getBlock("start")?.mediaType}
                     mediaAssets={getBlock("start")?.mediaAssets ?? []}
-                    onUploadMedia={(file) => handleMediaUpload("start", file)}
-                    onUploadLargeMedia={(file) => handleLargeFileDetected("start", file)}
+                    onUploadMedia={appState.activeBot.platform === "max" ? undefined : (file) => handleMediaUpload("start", file)}
+                    onUploadLargeMedia={appState.activeBot.platform === "max" ? undefined : (file) => handleLargeFileDetected("start", file)}
                     onRemoveMedia={(assetId) => removeMedia("start", assetId)}
                     onReorderMedia={(newAssets) => handleReorderMedia("start", newAssets)}
                   />
@@ -1158,8 +1158,8 @@ export const Build = ({ onNavigateToCreateTariff }: BuildProps = {}) => {
                         mediaAssetId={block.mediaAssetId}
                         mediaType={block.mediaType}
                         mediaAssets={block.mediaAssets ?? []}
-                        onUploadMedia={(file) => handleMediaUpload(block.id, file)}
-                        onUploadLargeMedia={(file) => handleLargeFileDetected(block.id, file)}
+                        onUploadMedia={appState.activeBot?.platform === "max" ? undefined : (file) => handleMediaUpload(block.id, file)}
+                        onUploadLargeMedia={appState.activeBot?.platform === "max" ? undefined : (file) => handleLargeFileDetected(block.id, file)}
                         onRemoveMedia={(assetId) => removeMedia(block.id, assetId)}
                         onReorderMedia={(newAssets) => handleReorderMedia(block.id, newAssets)}
                       />
@@ -1226,6 +1226,7 @@ export const Build = ({ onNavigateToCreateTariff }: BuildProps = {}) => {
               <div onClick={() => setSelectedBlockId("payment")}>
                 <PaymentBlockEditor
                   node={getBlock("payment")}
+                  platform={appState.activeBot.platform}
                   botId={appState.activeBot.id}
                   onChange={(field, value) => updateBlock("payment", field, value)}
                   paymentMode={paymentMode as 'auto' | 'application' | 'hybrid'}
@@ -1234,8 +1235,8 @@ export const Build = ({ onNavigateToCreateTariff }: BuildProps = {}) => {
                   managerText={paymentBlock?.managerText || ""}
                   onManagerUrlChange={(v) => updateBlock("payment", "managerUrl", v)}
                   onManagerTextChange={(v) => updateBlock("payment", "managerText", v)}
-                  onUploadPaymentMedia={(file) => handleMediaUpload("payment", file)}
-                  onUploadLargePaymentMedia={(file) => handleLargeFileDetected("payment", file)}
+                  onUploadPaymentMedia={appState.activeBot.platform === "max" ? undefined : (file) => handleMediaUpload("payment", file)}
+                  onUploadLargePaymentMedia={appState.activeBot.platform === "max" ? undefined : (file) => handleLargeFileDetected("payment", file)}
                   onRemovePaymentMedia={(assetId) => removeMedia("payment", assetId)}
                   onReorderPaymentMedia={(newAssets) => handleReorderMedia("payment", newAssets)}
                   onUploadTariffMedia={handleTariffMediaUpload}

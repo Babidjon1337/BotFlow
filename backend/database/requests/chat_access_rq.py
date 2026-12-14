@@ -4,7 +4,7 @@ import re
 import uuid
 from datetime import datetime, timezone, timedelta
 
-from sqlalchemy import select
+from sqlalchemy import and_, or_, select
 
 from database.models import ChatAccessGrant, async_session
 
@@ -119,9 +119,10 @@ async def get_expired_chat_access_grants(limit: int = 100) -> list[ChatAccessGra
                 await session.scalars(
                     select(ChatAccessGrant)
                     .where(
-                        ChatAccessGrant.status == "active",
-                        ChatAccessGrant.expires_at.is_not(None),
-                        ChatAccessGrant.expires_at <= now,
+                        or_(
+                            and_(ChatAccessGrant.status == "active", ChatAccessGrant.expires_at <= now),
+                            and_(ChatAccessGrant.status == "revoking", ChatAccessGrant.invite_link.like("max:%")),
+                        ),
                     )
                     .limit(limit)
                 )

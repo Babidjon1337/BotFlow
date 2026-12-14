@@ -30,10 +30,13 @@ import { useAlert } from '../AlertProvider';
 import { useAppState } from '../../providers/AppStateProvider';
 import { mapBackendTariff } from '../../utils/tariffMappers';
 
+import type { BotPlatform } from '../../types';
+
 interface LeadDetailModalProps {
   isOpen: boolean;
   lead: AudienceLead | null;
   botId: string;
+  platform?: BotPlatform;
   onClose: () => void;
   onLeadUpdated?: () => void;
 }
@@ -58,9 +61,11 @@ export const LeadDetailModal: React.FC<LeadDetailModalProps> = ({
   isOpen,
   lead,
   botId,
+  platform,
   onClose,
   onLeadUpdated,
 }) => {
+  const platformLabel = platform === 'max' ? 'MAX' : 'Telegram';
   const { showConfirm } = useAlert();
   const { setToastMessage, setToastType } = useAppState();
 
@@ -269,7 +274,7 @@ export const LeadDetailModal: React.FC<LeadDetailModalProps> = ({
     try {
       await apiService.sendInvoice(botId, lead.telegramId, selectedTariffIds);
       setToastType?.('success');
-      setToastMessage('Счёт успешно отправлен клиенту в Telegram');
+      setToastMessage(`Счёт отправлен клиенту в ${platformLabel}`);
       setSelectedTariffIds([]);
 
       // Refresh lead details in background
@@ -309,7 +314,8 @@ export const LeadDetailModal: React.FC<LeadDetailModalProps> = ({
                 <h2 className="truncate text-base font-bold text-foreground">
                   {currentLead.firstName || currentLead.username || `ID ${currentLead.telegramId}`}
                 </h2>
-                {currentLead.username && (
+                {currentLead.username && platform === 'max' && <span className="text-xs text-fg-secondary">@{currentLead.username}</span>}
+                {currentLead.username && platform !== 'max' && (
                   <a
                     href={`https://t.me/${currentLead.username}`}
                     target="_blank"
@@ -323,7 +329,7 @@ export const LeadDetailModal: React.FC<LeadDetailModalProps> = ({
                 )}
               </div>
               <p className="text-xs text-fg-secondary">
-                Telegram ID: <span className="font-mono">{currentLead.telegramId}</span> · В боте с {formatDate(currentLead.createdAt)}
+                ID в {platformLabel}: <span className="font-mono">{currentLead.telegramId}</span> · В боте с {formatDate(currentLead.createdAt)}
               </p>
             </div>
           </div>
@@ -588,7 +594,7 @@ export const LeadDetailModal: React.FC<LeadDetailModalProps> = ({
                 Выставить счёт клиенту
               </h3>
               <span className="text-xs text-fg-tertiary">
-                Бот отправит сообщение с оплатой в Telegram
+                Бот отправит сообщение с оплатой в {platformLabel}
               </span>
             </div>
 
@@ -661,7 +667,7 @@ export const LeadDetailModal: React.FC<LeadDetailModalProps> = ({
                     ) : (
                       <>
                         <Send size={13} />
-                        Отправить счёт в Telegram
+                        Отправить счёт в {platformLabel}
                       </>
                     )}
                   </button>

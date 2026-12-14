@@ -328,7 +328,7 @@ export const BotSettings = ({ appState, onClose, onSave }: BotSettingsProps) => 
                     </p>
                   </div>
 
-                  <div className="space-y-2">
+                  {activeBot?.platform !== 'max' && <div className="space-y-2">
                     <label htmlFor={`${formId}-token`} className="text-label" style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
                       <Key size={14} className="text-[var(--color-foreground-tertiary)]" />
                       Токен Telegram
@@ -373,7 +373,7 @@ export const BotSettings = ({ appState, onClose, onSave }: BotSettingsProps) => 
                         Выдается в @BotFather. Меняйте только в случае компрометации.
                       </p>
                     )}
-                  </div>
+                  </div>}
                 </div>
               )}
 

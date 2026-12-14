@@ -312,7 +312,7 @@ export function BotTariffsScreen({
           <h3 className="text-lg font-bold text-foreground">Нет созданных тарифов</h3>
           <p className="mt-1.5 max-w-md text-sm text-fg-secondary">
             Создайте первый тариф, чтобы настроить платную подписку или разовую оплату за доступ к
-            материалам и закрытым Telegram-сообществам.
+            материалам и закрытым сообществам.
           </p>
           <button
             type="button"
@@ -508,6 +508,7 @@ export function BotTariffsScreen({
         onSave={handleSaveTariff}
         tariff={selectedTariff}
         botId={bot.id}
+        platform={bot.platform}
       />
 
       {/* Delete Confirmation Dialog */}

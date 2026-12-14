@@ -161,7 +161,11 @@ async def renew_bot_subscriptions_job():
         try:
             # A revoked Telegram token must not trigger a new paid period.
             try:
-                client_bot = Bot(token=crypto.decrypt(bot_config.bot_token_enc), session=shared_scheduler_session)
+                if getattr(bot_config, "platform", None) == "max":
+                    from services.max_access import max_client
+                    client_bot = await max_client(bot_config.id)
+                else:
+                    client_bot = Bot(token=crypto.decrypt(bot_config.bot_token_enc), session=shared_scheduler_session)
                 await client_bot.get_me()
             except TelegramUnauthorizedError:
                 await set_bot_lifecycle_state(bot_config.id, "paused", "integration")
@@ -238,9 +242,10 @@ async def expire_bot_subscriptions_job():
             if not await claim_expired_bot_subscription(bot_config.id):
                 return
             try:
-                token = crypto.decrypt(bot_config.bot_token_enc)
-                bot = Bot(token=token, session=shared_scheduler_session)
-                await bot.delete_webhook()
+                if getattr(bot_config, "platform", None) != "max":
+                    token = crypto.decrypt(bot_config.bot_token_enc)
+                    bot = Bot(token=token, session=shared_scheduler_session)
+                    await bot.delete_webhook()
                 await bot_lifecycle_service.transition(
                     bot_config, "paused", reason="subscription"
                 )
@@ -275,9 +280,10 @@ async def expire_account_subscription_bots_job():
     async def _process_expire_account_bot(bot_config):
         async with semaphore:
             try:
-                token = crypto.decrypt(bot_config.bot_token_enc)
-                bot = Bot(token=token, session=shared_scheduler_session)
-                await bot.delete_webhook()
+                if getattr(bot_config, "platform", None) != "max":
+                    token = crypto.decrypt(bot_config.bot_token_enc)
+                    bot = Bot(token=token, session=shared_scheduler_session)
+                    await bot.delete_webhook()
                 await bot_lifecycle_service.transition(
                     bot_config, "paused", reason="subscription"
                 )
@@ -307,13 +313,14 @@ async def resume_subscription_bots_job():
     async def _process_resume_bot(bot_config):
         async with semaphore:
             try:
-                token = crypto.decrypt(bot_config.bot_token_enc)
-                bot = Bot(token=token, session=shared_scheduler_session)
-                from api_router import CLIENT_BOT_ALLOWED_UPDATES
                 await bot_lifecycle_service.transition(bot_config, "published")
-                await bot.set_webhook(url=f"{TG_WEBHOOK_URL.rstrip('/')}/webhook/bots/{bot_config.id}",
-                                      secret_token=SECRET_KEY, allowed_updates=CLIENT_BOT_ALLOWED_UPDATES,
-                                      drop_pending_updates=False)
+                if getattr(bot_config, "platform", None) != "max":
+                    token = crypto.decrypt(bot_config.bot_token_enc)
+                    bot = Bot(token=token, session=shared_scheduler_session)
+                    from api_router import CLIENT_BOT_ALLOWED_UPDATES
+                    await bot.set_webhook(url=f"{TG_WEBHOOK_URL.rstrip('/')}/webhook/bots/{bot_config.id}",
+                                          secret_token=SECRET_KEY, allowed_updates=CLIENT_BOT_ALLOWED_UPDATES,
+                                          drop_pending_updates=False)
                 await set_bot_lifecycle_state(
                     bot_config.id,
                     bot_config.lifecycle_status,
@@ -476,12 +483,18 @@ async def send_bot_reminders(bot_id: int, tasks: list[ScheduledTask]) -> list[di
     results = []
     bot_config = tasks[0].lead.bot
 
-    token = crypto.decrypt(bot_config.bot_token_enc)
-    bot = Bot(
-        token=token,
-        session=shared_scheduler_session,
-        default=DefaultBotProperties(parse_mode=ParseMode.HTML),
-    )
+    is_max = getattr(bot_config, "platform", None) == "max"
+    if is_max:
+        from services.max_access import max_client
+        from services.max_dialog import _plain_text, _callback, _link
+        bot = await max_client(bot_id)
+    else:
+        token = crypto.decrypt(bot_config.bot_token_enc)
+        bot = Bot(
+            token=token,
+            session=shared_scheduler_session,
+            default=DefaultBotProperties(parse_mode=ParseMode.HTML),
+        )
 
     for task in tasks:
         step_id = task.step_to_send
@@ -513,14 +526,25 @@ async def send_bot_reminders(bot_id: int, tasks: list[ScheduledTask]) -> list[di
                     payment_node.get("managerUrl") or payment_node.get("manager_url"),
                     payment_node.get("managerText") or payment_node.get("manager_text"),
                 )
-                await send_funnel_node_message(
-                    bot,
-                    task.lead.telegram_id,
-                    node,
-                    reply_markup=user_funnel_action_keyboard(
-                        mode, primary_text, secondary_text, manager_url
-                    ),
-                )
+                if is_max:
+                    content = node.get("content") or ""
+                    if isinstance(content, dict):
+                        content = content.get("text", "")
+                    buttons = []
+                    if mode != "application":
+                        buttons.append([_callback(primary_text, "tariffs")])
+                    if manager_url and mode in ("application", "hybrid"):
+                        buttons.append([_link(secondary_text if mode == "hybrid" else primary_text, manager_url)])
+                    await bot.send_message(task.lead.telegram_id, _plain_text(content), buttons=buttons)
+                else:
+                    await send_funnel_node_message(
+                        bot,
+                        task.lead.telegram_id,
+                        node,
+                        reply_markup=user_funnel_action_keyboard(
+                            mode, primary_text, secondary_text, manager_url
+                        ),
+                    )
                 await create_reminder(
                     bot_id=bot_id, lead_id=task.lead.id, step_just_sent=step_id
                 )
@@ -586,6 +610,10 @@ async def expire_chat_access_grants_job():
         async with semaphore:
             try:
                 # If grant expires_at was renewed and is now in the future, skip
+                if grant.invite_link.startswith("max:"):
+                    from services.max_access import revoke_max_grant
+                    await revoke_max_grant(grant)
+                    return
                 if grant.expires_at and grant.expires_at > now:
                     return
 

@@ -62,7 +62,7 @@ const includedItems = [
 const platformItems = [
   { id: 'telegram' as const, name: 'Telegram', state: 'on' as const },
   { id: 'vk' as const, name: 'VK', state: 'soon' as const },
-  { id: 'max' as const, name: 'MAX', state: 'soon' as const },
+  { id: 'max' as const, name: 'MAX', state: 'on' as const },
 ];
 
 /** Полноэкранный первый вход: ценность продукта, путь клиента и деньги — до создания бота. */
@@ -97,7 +97,7 @@ export function WelcomeScreen({ onCreateBot }: WelcomeScreenProps) {
             className="inline-flex items-center gap-2 rounded-full border border-border bg-card px-4 py-2 text-[13px] font-semibold text-fg-secondary shadow-[var(--shadow-xs)]"
           >
             <span aria-hidden className="size-1.5 rounded-full bg-success shadow-[0_0_0_3px_var(--success-soft)]" />
-            Готовые боты для продаж в Telegram
+            Готовые боты для продаж в Telegram и MAX
           </motion.span>
 
           <motion.h1
@@ -130,7 +130,7 @@ export function WelcomeScreen({ onCreateBot }: WelcomeScreenProps) {
           >
             Не нужно рисовать схемы, разбираться в конструкторах или кодить.
             Выберите готовый сценарий, ответьте на вопросы — и бот примет оплату
-            в Telegram. Без лимитов на сообщения.
+            в Telegram и MAX. Без лимитов на сообщения.
           </motion.p>
 
           <motion.div
@@ -380,7 +380,7 @@ export function WelcomeScreen({ onCreateBot }: WelcomeScreenProps) {
               От идеи до бота — <span className="text-gradient">три шага</span>
             </h2>
             <p className="mt-4 text-body leading-relaxed text-fg-secondary">
-              Никакого кода, серверов и API. Всё настраивается в браузере, а бот работает в Telegram уже сегодня.
+              Никакого кода, серверов и API. Всё настраивается в браузере, а бот работает в Telegram или MAX.
             </p>
           </div>
 
@@ -391,7 +391,7 @@ export function WelcomeScreen({ onCreateBot }: WelcomeScreenProps) {
             <HowStep num={2} title="Ответьте на вопросы">
               Свои цены, тексты и касса — в понятном редакторе. Черновик можно тестировать бесплатно.
             </HowStep>
-            <HowStep num={3} title="Опубликуйте в Telegram" price="Черновик — 0 ₽">
+            <HowStep num={3} title="Опубликуйте бота" price="Черновик — 0 ₽">
               Подключите бота — и он начнёт работать с клиентами. Подписка бота — 990 ₽/мес после публикации.
             </HowStep>
           </ol>

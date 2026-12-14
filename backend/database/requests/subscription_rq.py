@@ -251,6 +251,10 @@ async def mark_payment_attempt_success(
         if ledger is None:
             ledger_snapshot = dict(sub.tariff_snapshot or {})
             ledger_snapshot["is_recurring_renewal"] = True
+            max_delivery = (
+                sub.status not in ("terminated", "canceled")
+                and getattr(await session.get(BotConfig, sub.bot_id), "platform", None) == "max"
+            )
             payment_time = attempt.paid_at or now
             ledger = ClientPayment(
                 bot_id=sub.bot_id,
@@ -265,8 +269,8 @@ async def mark_payment_attempt_success(
                 status="succeeded",
                 paid_at=payment_time,
                 created_at=payment_time,
-                fulfillment_status="succeeded",
-                fulfilled_at=payment_time,
+                fulfillment_status="pending" if max_delivery else "succeeded",
+                fulfilled_at=None if max_delivery else payment_time,
                 owner_notification_status="pending",
             )
             session.add(ledger)

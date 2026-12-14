@@ -76,6 +76,7 @@ function LaunchChecklist({
 }) {
   const [publishing, setPublishing] = useState(false);
   const platformDone = Boolean(bot.username && bot.username !== '@unknown');
+  const platformLabel = platformDone ? (bot.platform === 'max' ? 'MAX' : 'Telegram') : 'Мессенджер';
   const paymentDone = Boolean(bot.hasPaymentCredentials);
   const publishReady = Boolean(bot.funnelComplete && platformDone && bot.status !== 'active');
 
@@ -90,10 +91,10 @@ function LaunchChecklist({
       },
       {
         id: 'platform',
-        label: 'Telegram',
+        label: platformLabel,
         hint: platformDone
           ? (bot.username ? `@${bot.username.replace(/^@/, '')}` : undefined)
-          : 'Токен от @BotFather в разделе «Интеграции»',
+          : 'Токен бота в разделе «Интеграции»',
         state: platformDone
           ? ('done' as const)
           : bot.funnelComplete
@@ -130,7 +131,7 @@ function LaunchChecklist({
               },
       },
     ];
-  }, [bot, platformDone, onNavigate, onPublish]);
+  }, [bot, platformDone, platformLabel, onNavigate, onPublish]);
 
   const completedStepsCount =
     (bot.funnelComplete ? 1 : 0) +
@@ -161,9 +162,9 @@ function LaunchChecklist({
     if (!platformDone) {
       return {
         badge: 'Шаг 2 из 3',
-        title: 'Подключите Telegram-бота',
+        title: 'Подключите бота',
         description: 'Вставьте токен от @BotFather в разделе «Интеграции». Мы сразу привяжем бота к настроенной воронке.',
-        buttonLabel: 'Подключить Telegram',
+        buttonLabel: 'Выбрать мессенджер',
         buttonIcon: ArrowRight,
         onAction: () => {
           setIntegrationTarget('platform');
@@ -178,7 +179,7 @@ function LaunchChecklist({
         title: 'Запустить бота',
         description: paymentDone
           ? 'Сценарий, платформа и касса настроены. Бот готов принимать клиентов и проводить онлайн-оплату.'
-          : 'Сценарий и Telegram готовы. Вы можете запустить бота прямо сейчас — заявки будут сохраняться, а оплату можно принимать переводом через менеджера или настроить автовыдачу без кассы.',
+          : 'Сценарий и мессенджер готовы. Вы можете запустить бота прямо сейчас — заявки будут сохраняться, а оплату можно принимать переводом через менеджера или настроить автовыдачу без кассы.',
         buttonLabel: publishing ? 'Запускаем…' : 'Запустить бота',
         buttonIcon: Rocket,
         onAction: async () => {
@@ -215,7 +216,7 @@ function LaunchChecklist({
         kicker="Обзор"
         tone="blue"
         title="Запуск бота"
-        hint={`${bot.name} · Подготовьте сценарий, привяжите Telegram и запустите бота`}
+        hint={`${bot.name} · Подготовьте сценарий, подключите мессенджер и запустите бота`}
       />
 
       {/* Top Banner / Progress overview for desktop & mobile */}
@@ -353,7 +354,7 @@ function LaunchChecklist({
                   </div>
                   <div className="mt-2.5 min-w-0">
                     <p className="text-body-sm font-bold text-fg-primary group-hover:text-primary truncate">
-                      Telegram
+                      {platformLabel}
                     </p>
                     <p className="text-micro text-fg-tertiary truncate">
                       {platformDone ? (bot.username ? `@${bot.username.replace(/^@/, '')}` : 'Токен сохранён') : 'Токен не задан'}
@@ -443,7 +444,7 @@ function LaunchChecklist({
             <ul className="mt-3 space-y-2.5 text-xs text-fg-secondary">
               <li className="flex items-start gap-2">
                 <span className="mt-0.5 text-primary font-bold">•</span>
-                <span><b>Через менеджера:</b> бот покажет цену и кнопку связи в Telegram (удобно для приёма оплат переводом на карту).</span>
+                <span><b>Через менеджера:</b> бот покажет цену и кнопку связи с менеджером (удобно для приёма оплат переводом на карту).</span>
               </li>
               <li className="flex items-start gap-2">
                 <span className="mt-0.5 text-primary font-bold">•</span>
@@ -536,15 +537,17 @@ function LaunchedOverview({
         </div>
       </div>
 
-      <QuickLinks hasPayment={Boolean(bot.hasPaymentCredentials)} onNavigate={onNavigate} />
+      <QuickLinks platform={bot.platform} hasPayment={Boolean(bot.hasPaymentCredentials)} onNavigate={onNavigate} />
     </motion.div>
   );
 }
 
 function QuickLinks({
+  platform,
   hasPayment,
   onNavigate,
 }: {
+  platform: BotConfig['platform'];
   hasPayment: boolean;
   onNavigate: (view: BotView) => void;
 }) {
@@ -567,7 +570,7 @@ function QuickLinks({
     {
       icon: Plug,
       label: 'Платформы',
-      hint: 'Telegram подключён',
+      hint: platform === 'max' ? 'MAX подключён' : 'Telegram подключён',
       onClick: () => {
         setIntegrationTarget('platform');
         onNavigate('integrations');
@@ -603,7 +606,7 @@ function IdentityCard({ bot }: { bot: BotConfig }) {
       <div className="min-w-0">
         <p className="truncate text-body-lg font-semibold">{bot.name}</p>
         <p className="truncate text-meta text-fg-tertiary">@{(bot.username ?? '').replace(/^@/, '') || 'без username'}</p>
-        <p className="mt-1 text-micro font-medium text-fg-secondary">Воронка продаж · Telegram</p>
+        <p className="mt-1 text-micro font-medium text-fg-secondary">Воронка продаж · {bot.platform === 'max' ? 'MAX' : 'Telegram'}</p>
       </div>
       <StatusBadge
         tone={bot.status === 'active' ? 'success' : 'warning'}

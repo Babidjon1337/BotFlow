@@ -22,7 +22,7 @@ import type {
   SalesMode,
   BillingPeriod,
 } from '../../types/tariff';
-import type { NodeMediaAsset } from '../../types';
+import type { BotPlatform, NodeMediaAsset } from '../../types';
 import { apiService } from '../../services/api';
 import { TariffDescriptionEditor } from '../TariffDescriptionEditor';
 import {
@@ -47,6 +47,7 @@ interface TariffEditorModalProps {
   onSave: (tariff: TariffItem) => Promise<void> | void;
   tariff?: TariffItem | null;
   botId: string;
+  platform?: BotPlatform;
 }
 
 let deliverableCounter = 0;
@@ -114,7 +115,7 @@ const SALES_MODES: {
     label: 'Через менеджера',
     icon: UserCheck,
     description:
-      'Без кассы · Идеально для оплаты переводом на карту или консультаций. Бот показывает цену и кнопку связи в Telegram (или заявку владельцу). Подключение кассы не требуется.',
+      'Без кассы · Идеально для оплаты переводом на карту или консультаций. Бот показывает цену и кнопку связи с менеджером (или заявку владельцу). Подключение кассы не требуется.',
   },
   {
     id: 'hybrid',
@@ -130,6 +131,7 @@ interface TariffEditorFormProps {
   onSave: (tariff: TariffItem) => Promise<void> | void;
   tariff?: TariffItem | null;
   botId: string;
+  platform?: BotPlatform;
 }
 
 function TariffEditorForm({
@@ -137,7 +139,10 @@ function TariffEditorForm({
   onSave,
   tariff,
   botId,
+  platform,
 }: TariffEditorFormProps) {
+  const isMax = platform === 'max';
+  const platformLabel = isMax ? 'MAX' : 'Telegram';
   const isEditing = Boolean(tariff);
 
   const [name, setName] = useState(tariff?.name || '');
@@ -758,9 +763,9 @@ function TariffEditorForm({
           <div className="space-y-1.5">
             <label className="block text-sm font-semibold text-foreground">
               Описание тарифа{' '}
-              <span className="text-xs font-normal text-fg-tertiary">
+              {!isMax && <span className="text-xs font-normal text-fg-tertiary">
                 (форматирование Telegram + фото или видео)
-              </span>
+              </span>}
             </label>
             <TariffDescriptionEditor
               value={description}
@@ -770,12 +775,12 @@ function TariffEditorForm({
               mediaAssetId={mediaAssetId}
               mediaType={mediaType}
               mediaAssets={mediaAssets}
-              onUploadMedia={handleUploadTariffMedia}
-              onUploadLargeMedia={handleUploadLargeMedia}
+              onUploadMedia={isMax ? undefined : handleUploadTariffMedia}
+              onUploadLargeMedia={isMax ? undefined : handleUploadLargeMedia}
               onRemoveMedia={handleRemoveMedia}
               onReorderMedia={handleReorderMedia}
               placeholder="Опишите, что входит в тариф..."
-              helperText="Клиент увидит этот текст и медиа в Telegram при выборе тарифа"
+              helperText={`Клиент увидит описание при выборе тарифа в ${platformLabel}`}
               mediaHint="Фото или видео над описанием тарифа в Telegram"
             />
           </div>
@@ -944,13 +949,13 @@ function TariffEditorForm({
 
             {salesMode === 'application' && (
               <div className="rounded-xl border border-primary/25 bg-primary/5 p-3 text-xs leading-relaxed text-fg-secondary">
-                <span className="font-semibold text-primary">💡 Касса не требуется:</span> вы можете указать любую стоимость (например, 1 500 ₽). Клиент в Telegram увидит тариф и кнопку связи для перевода на карту или консультации. Бот запускается в работу сразу!
+                <span className="font-semibold text-primary">💡 Касса не требуется:</span> вы можете указать любую стоимость (например, 1 500 ₽). Клиент увидит тариф и кнопку связи для перевода на карту или консультации. Бот запускается в работу сразу!
               </div>
             )}
 
             {salesMode === 'auto' && (price.trim() === '0' || price.trim() === '') && (
               <div className="rounded-xl border border-success/25 bg-success/5 p-3 text-xs leading-relaxed text-fg-secondary">
-                <span className="font-semibold text-success">🎁 Бесплатная автовыдача:</span> при цене 0 ₽ бот мгновенно выдаст клиенту доступ (каналы, чаты, файлы или ссылки) без онлайн-кассы по кнопке «Получить доступ».
+                <span className="font-semibold text-success">🎁 Бесплатная автовыдача:</span> при цене 0 ₽ бот мгновенно выдаст клиенту доступ без онлайн-кассы по кнопке «Получить доступ».
               </div>
             )}
           </div>
@@ -959,18 +964,18 @@ function TariffEditorForm({
           {(salesMode === 'application' || salesMode === 'hybrid') && (
             <div className="space-y-1.5">
               <label className="block text-sm font-semibold text-foreground">
-                Ссылка на менеджера / Telegram-аккаунт{' '}
+                Ссылка на менеджера{' '}
                 <span className="text-xs font-normal text-fg-tertiary">(необязательно)</span>
               </label>
               <input
                 type="text"
                 value={managerUrl}
                 onChange={(e) => setManagerUrl(e.target.value)}
-                placeholder="@username или https://t.me/username"
+                placeholder={isMax ? "https://max.ru/…" : "@username или https://t.me/username"}
                 className="h-10 w-full rounded-xl border border-border bg-card px-3.5 text-sm text-foreground placeholder:text-fg-tertiary focus:border-primary focus:outline-none focus:ring-1 focus:ring-primary"
               />
               <p className="text-xs text-fg-secondary">
-                Укажите контакт для связи. Если оставить поле пустым, бот будет автоматически присылать вам заявки с контактами клиента и выбранным тарифом в личные сообщения Telegram.
+                {isMax ? 'Укажите полную ссылку, по которой клиент сможет связаться с менеджером.' : 'Укажите контакт для связи. Если оставить поле пустым, бот будет автоматически присылать вам заявки с контактами клиента и выбранным тарифом в личные сообщения Telegram.'}
               </p>
             </div>
           )}
@@ -1039,7 +1044,7 @@ function TariffEditorForm({
                           </div>
                           <div className="truncate text-xs text-fg-secondary">
                             {del.type === 'channel' && 'Канал Telegram · персональная ссылка'}
-                            {del.type === 'group' && 'Чат / Группа Telegram · персональная ссылка'}
+                            {del.type === 'group' && (isMax ? 'Закрытая группа MAX' : 'Чат / Группа Telegram · персональная ссылка')}
                             {del.type === 'file' && `${fileInfo?.label || 'Файл'} ${del.fileSizeFormatted ? `· ${del.fileSizeFormatted}` : ''}`}
                             {del.type === 'link' && (del.url || 'Внешняя ссылка')}
                           </div>
@@ -1179,8 +1184,7 @@ function TariffEditorForm({
                   </div>
 
                   <div className="space-y-2">
-                    {/* Channel */}
-                    <button
+                    {!isMax && <button
                       type="button"
                       onClick={() => handleSelectChatType('channel')}
                       className="flex w-full items-center gap-3.5 rounded-xl border border-border p-3 text-left transition-all hover:border-primary hover:bg-primary/5 group"
@@ -1196,7 +1200,7 @@ function TariffEditorForm({
                           Бот создаст персональную ссылку на 1 вход в закрытый канал
                         </div>
                       </div>
-                    </button>
+                    </button>}
 
                     {/* Group */}
                     <button
@@ -1209,16 +1213,15 @@ function TariffEditorForm({
                       </div>
                       <div className="flex-1 min-w-0">
                         <div className="text-sm font-semibold text-foreground group-hover:text-primary transition-colors">
-                          Группа / Чат Telegram
+                          {isMax ? 'Закрытая группа MAX' : 'Группа / Чат Telegram'}
                         </div>
                         <div className="text-xs text-fg-secondary">
-                          Персональная пригласительная ссылка в закрытое сообщество
+                          {isMax ? 'Бот добавит покупателя в закрытую группу' : 'Персональная пригласительная ссылка в закрытое сообщество'}
                         </div>
                       </div>
                     </button>
 
-                    {/* File */}
-                    <button
+                    {!isMax && <button
                       type="button"
                       onClick={handleFileClick}
                       className="flex w-full items-center gap-3.5 rounded-xl border border-border p-3 text-left transition-all hover:border-primary hover:bg-primary/5 group"
@@ -1234,7 +1237,7 @@ function TariffEditorForm({
                           PDF, чек-лист, таблица, архив с загрузкой с устройства
                         </div>
                       </div>
-                    </button>
+                    </button>}
 
                     {/* Link */}
                     <button
@@ -1325,7 +1328,7 @@ function TariffEditorForm({
                             Подключённые {isChannel ? 'каналы' : 'группы'} не найдены
                           </p>
                           <ol className="list-decimal pl-4 space-y-1">
-                            <li>Откройте {isChannel ? 'канал' : 'чат'} в Telegram.</li>
+                            <li>Откройте {isChannel ? 'канал' : isMax ? 'закрытую группу' : 'чат'} в {platformLabel}.</li>
                             <li>
                               Добавьте бота в администраторы с правом добавления участников.
                             </li>
@@ -1464,6 +1467,7 @@ export function TariffEditorModal({
   onSave,
   tariff,
   botId,
+  platform,
 }: TariffEditorModalProps) {
   return (
     <AnimatePresence>
@@ -1474,6 +1478,7 @@ export function TariffEditorModal({
           onSave={onSave}
           tariff={tariff}
           botId={botId}
+          platform={platform}
         />
       )}
     </AnimatePresence>

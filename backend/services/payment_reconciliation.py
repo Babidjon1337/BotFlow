@@ -74,7 +74,7 @@ async def reconcile_yookassa_client_payment(
 
     snapshot = payment.tariff_snapshot if isinstance(payment.tariff_snapshot, dict) else {}
     if snapshot.get("payment_type") == "recurring" or snapshot.get("paymentType") == "recurring":
-        if newly_paid:
+        if newly_paid and getattr(payment.bot, "platform", None) != "max":
             await extend_subscription_access(payment.id)
         await create_subscription_from_payment(
             payment=payment,

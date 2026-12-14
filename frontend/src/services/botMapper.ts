@@ -1,6 +1,7 @@
-import type { BotConfig } from "../types";
+import type { BotConfig, BotPlatform } from "../types";
 
 export interface ApiBot {
+  platform?: BotPlatform;
   id: number | string;
   displayName?: string;
   username?: string | null;
@@ -34,6 +35,7 @@ export interface ApiBot {
 export function mapApiBot(bot: ApiBot): BotConfig {
   return {
     id: String(bot.id),
+    platform: bot.platform ?? "telegram",
     name: bot.displayName || "Без имени",
     username: bot.username || "@unknown",
     status: bot.status === "active" ? "active" : "inactive",

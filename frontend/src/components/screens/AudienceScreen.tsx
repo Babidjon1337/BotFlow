@@ -57,6 +57,7 @@ export const AudienceScreen: React.FC<AudienceScreenProps> = ({
   bot,
   onNavigateToBroadcasts,
 }) => {
+  const platformLabel = bot.platform === 'max' ? 'MAX' : 'Telegram';
   const [segment, setSegment] = useState<AudienceFilter>('all');
   const [searchQuery, setSearchQuery] = useState('');
   const [summary, setSummary] = useState<AudienceSummary | null>(null);
@@ -207,7 +208,7 @@ export const AudienceScreen: React.FC<AudienceScreenProps> = ({
             type="text"
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder="Поиск по имени, @username или Telegram ID..."
+            placeholder={`Поиск по имени, @username или ID в ${platformLabel}…`}
             className="h-10 w-full rounded-xl border border-border bg-card pl-9 pr-8 text-xs text-foreground placeholder:text-fg-secondary/70 focus:border-primary focus:outline-hidden focus:ring-2 focus:ring-primary/20 transition-all"
           />
           {searchQuery && (
@@ -268,7 +269,7 @@ export const AudienceScreen: React.FC<AudienceScreenProps> = ({
             <StoryEmptyState
               icon={Users}
               title="Аудитория пока пуста"
-              description="Здесь появятся все клиенты, запустившие вашего бота в Telegram. Вы сможете видеть их покупки, управлять подписками, возвратами и счетами."
+              description={`Здесь появятся клиенты, запустившие вашего бота в ${platformLabel}. Вы сможете видеть их покупки, управлять подписками, возвратами и счетами.`}
             />
           </div>
         ) : error ? (
@@ -337,7 +338,8 @@ export const AudienceScreen: React.FC<AudienceScreenProps> = ({
                           {lead.firstName || lead.username || `ID ${lead.telegramId}`}
                         </span>
 
-                        {lead.username && (
+                        {lead.username && bot.platform === 'max' && <span className="text-xs text-fg-secondary">@{lead.username}</span>}
+                        {lead.username && bot.platform !== 'max' && (
                           <a
                             href={`https://t.me/${lead.username}`}
                             target="_blank"
@@ -465,6 +467,7 @@ export const AudienceScreen: React.FC<AudienceScreenProps> = ({
             isOpen={isDetailOpen}
             lead={selectedLead}
             botId={bot.id}
+            platform={bot.platform}
             onClose={() => {
               setIsDetailOpen(false);
               setSelectedLead(null);

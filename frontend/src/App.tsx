@@ -328,7 +328,7 @@ export default function App() {
   // Single debounced fallback on tab focus/visibility change (no continuous setInterval)
   useEffect(() => {
     const activeBotId = appState.activeBot?.id;
-    const needsMediaSync = appState.activeBot?.mediaSyncDone === false;
+    const needsMediaSync = appState.activeBot?.platform !== 'max' && appState.activeBot?.mediaSyncDone === false;
     if (!activeBotId || !needsMediaSync) return;
 
     let timeoutId: ReturnType<typeof setTimeout> | null = null;
@@ -370,7 +370,7 @@ export default function App() {
       if (timeoutId) clearTimeout(timeoutId);
       document.removeEventListener('visibilitychange', handleVisibilityChange);
     };
-  }, [appState.activeBot?.id, appState.activeBot?.mediaSyncDone, setAppState]);
+  }, [appState.activeBot?.id, appState.activeBot?.platform, appState.activeBot?.mediaSyncDone, setAppState]);
 
   const funnelWorkspaceReady = !appState.activeBot || (
     funnelLoadState.status === 'ready' &&

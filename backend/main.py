@@ -1,4 +1,5 @@
 import asyncio
+import json
 from pathlib import Path
 from fastapi import FastAPI, Request, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
@@ -20,7 +21,9 @@ from slowapi.middleware import SlowAPIMiddleware
 from handlers.main_bot import main_bot_router
 from handlers.user_bot import user_bot_router
 from api_router import api_router, get_owned_bot
+from max_router import max_router
 from database.requests import *
+from database.requests.bot_rq import set_bot_lifecycle_state
 from database.models import init_models
 from services.security import crypto
 from services.scheduler import start_scheduler, stop_scheduler
@@ -205,6 +208,7 @@ uploads_dir.mkdir(parents=True, exist_ok=True)
 app.mount("/uploads", StaticFiles(directory=str(uploads_dir)), name="uploads")
 
 app.include_router(api_router)
+app.include_router(max_router)
 
 
 @app.get("/", response_model=HealthCheckResponse)
@@ -254,10 +258,13 @@ async def save_funnel(bot_id: int, funnel: FunnelSchema, request: Request):
     stopped = False
     if saved_bot and saved_bot.status == "active" and not readiness.is_ready:
         try:
-            token = crypto.decrypt(saved_bot.bot_token_enc)
-            telegram_bot = Bot(token=token, session=request.app.state.session)
-            await telegram_bot.delete_webhook()
-            await set_bot_status(saved_bot.id, "draft")
+            if getattr(saved_bot, "platform", "telegram") == "max":
+                await set_bot_lifecycle_state(saved_bot.id, "paused", "readiness")
+            else:
+                token = crypto.decrypt(saved_bot.bot_token_enc)
+                telegram_bot = Bot(token=token, session=request.app.state.session)
+                await telegram_bot.delete_webhook()
+                await set_bot_status(saved_bot.id, "draft")
             stopped = True
         except Exception as exc:
             logger.warning("Не удалось остановить неполную воронку %s: %s", bot_id, exc)
@@ -299,6 +306,8 @@ async def client_bots_webhook(bot_db_id: int, request: Request):
     bot_config = await get_bot_by_id(bot_db_id)
     if not bot_config:
         raise HTTPException(status_code=404, detail="Бот не найден.")
+    if getattr(bot_config, "platform", "telegram") == "max":
+        raise HTTPException(status_code=404, detail="Бот Telegram не найден.")
 
     try:
         token = crypto.decrypt(bot_config.bot_token_enc)
@@ -333,6 +342,23 @@ async def universal_payment_webhook(
     request: Request,
     tg_bot_id: int | None = None,
 ):
+    return await _process_payment_webhook(provider, request, tg_bot_id=tg_bot_id)
+
+
+@app.post("/webhook/max-payments/{provider}/{max_bot_config_id}")
+@app.post("/webhook/max-payments/{provider}/{max_bot_config_id}/")
+@limiter.exempt
+async def max_payment_webhook(provider: str, max_bot_config_id: int, request: Request):
+    return await _process_payment_webhook(provider, request, max_bot_config_id=max_bot_config_id)
+
+
+async def _process_payment_webhook(
+    provider: str,
+    request: Request,
+    *,
+    tg_bot_id: int | None = None,
+    max_bot_config_id: int | None = None,
+):
     try:
         normalized_provider = provider.casefold()
         raw_body = None
@@ -363,7 +389,11 @@ async def universal_payment_webhook(
             raise PaymentWebhookError("Unsupported payment provider")
 
         bot_config = None
-        if tg_bot_id is not None:
+        if max_bot_config_id is not None:
+            bot_config = await get_bot_by_id(max_bot_config_id)
+            if bot_config is None or getattr(bot_config, "platform", "telegram") != "max":
+                raise HTTPException(status_code=404, detail="Бот MAX не найден.")
+        elif tg_bot_id is not None:
             bot_config = await get_bot_by_tg_id(tg_bot_id)
 
         if not bot_config:
@@ -388,11 +418,16 @@ async def universal_payment_webhook(
                             pass
                 if not bot_config:
                     bot_config = await session.scalar(
-                        select(BotConfig).where(BotConfig.payment_provider == normalized_provider)
+                        select(BotConfig).where(
+                            BotConfig.payment_provider == normalized_provider,
+                            BotConfig.platform != "max",
+                        )
                     )
 
         if not bot_config:
             raise HTTPException(status_code=404, detail="Бот не найден.")
+        if max_bot_config_id is None and getattr(bot_config, "platform", "telegram") == "max":
+            raise HTTPException(status_code=404, detail="Бот Telegram не найден.")
 
         verified_payment = await verify_payment_notification(
             normalized_provider,
@@ -492,7 +527,7 @@ async def universal_payment_webhook(
         fulfillment = await process_client_payment_fulfillment(
             payment.id, getattr(request.app.state, "session", None)
         )
-        if newly_paid and is_recurring_payment:
+        if newly_paid and is_recurring_payment and getattr(bot_config, "platform", None) != "max":
             from services.payment_webhook import extend_subscription_access
             await extend_subscription_access(payment.id)
 

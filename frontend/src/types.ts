@@ -65,7 +65,10 @@ export type SheetType = 'bot_switcher' | 'bot_settings' | 'bot_create' | null;
 export type PaymentProvider = 'yookassa' | 'robokassa' | 'prodamus';
 export type DeliveryType = 'link' | 'invite' | 'file';
 
+export type BotPlatform = 'telegram' | 'max';
+
 export interface BotConfig {
+  platform?: BotPlatform;
   id: string;
   name: string;
   username: string;

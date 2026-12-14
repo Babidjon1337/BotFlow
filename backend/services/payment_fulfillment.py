@@ -71,13 +71,17 @@ async def process_client_payment_fulfillment(
         try:
             if not payment:
                 raise RuntimeError("Client payment disappeared during fulfillment")
-            await send_success_message(
-                tg_bot_id=payment.bot.tg_bot_id,
-                telegram_id=payment.lead.telegram_id,
-                http_session=http_session,
-                tariff_snapshot=payment.tariff_snapshot,
-                client_payment=payment,
-            )
+            if getattr(payment.bot, "platform", None) == "max":
+                from services.max_access import deliver_max_payment
+                await deliver_max_payment(payment)
+            else:
+                await send_success_message(
+                    tg_bot_id=payment.bot.tg_bot_id,
+                    telegram_id=payment.lead.telegram_id,
+                    http_session=http_session,
+                    tariff_snapshot=payment.tariff_snapshot,
+                    client_payment=payment,
+                )
         except Exception as exc:
             await mark_client_payment_fulfillment_failed(payment_id, str(exc))
             logger.exception("Не удалось выдать оплаченное содержимое %s", payment_id)
