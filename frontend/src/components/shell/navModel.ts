@@ -31,9 +31,9 @@ export const BOT_VIEW_ICONS: Record<BotView, LucideIcon> = {
   analytics: BarChart3,
 };
 
-export function formatBotUsername(username?: string): string {
-  if (!username) return 'без username';
-  return username.startsWith('@') ? username : `@${username}`;
+export function formatBotUsername(username?: string, fallback = 'Не подключён'): string {
+  const name = username?.trim().replace(/^@/, '');
+  return name && name.toLowerCase() !== 'unknown' ? '@' + name : fallback;
 }
 
 export function formatMoney(value: number | undefined): string {

@@ -80,7 +80,7 @@ export function TopBar({
                   {activeBot?.name ?? 'Бот'}
                 </span>
                 <span className="truncate text-xs sm:text-[13px] font-medium text-fg-secondary leading-none">
-                  {formatBotUsername(activeBot?.username)}
+                  {formatBotUsername(activeBot?.username, activeBot?.tokenPreview || activeBot?.status === 'active' ? 'Имя не указано' : 'Не подключён')}
                 </span>
                 {activeBot && <BotStatusBadge status={activeBot.status} />}
                 <ChevronsUpDown className="size-3.5 shrink-0 text-fg-tertiary transition-colors group-hover:text-foreground" />
