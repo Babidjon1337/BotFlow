@@ -114,6 +114,7 @@ type FunnelStats = {
   views: number;
   clicks: number;
   sales: number;
+  paid_users: number;
   conversion: number;
   revenue: number;
   funnel_data: Array<{ name: string; value: number }>;
@@ -902,9 +903,9 @@ export const Home = () => {
                 {
                   id: "sales",
                   name: "Оплата тарифа",
-                  desc: "Успешно оплатили доступ к продукту",
-                  value: stats.sales,
-                  pct: stats.views > 0 ? Math.min(100, Math.max(3, Math.round((stats.sales / stats.views) * 100))) : 0,
+                  desc: "Уникальные покупатели, оплатившие доступ",
+                  value: stats.paid_users,
+                  pct: stats.paid_users > 0 ? Math.max(3, Math.round(stats.conversion)) : 0,
                   color: "bg-emerald-500",
                   tag: `${stats.conversion}% конверсия`,
                 },

@@ -834,6 +834,7 @@ export const apiService = {
       views: number;
       clicks: number;
       sales: number;
+      paid_users: number;
       conversion: number;
       revenue: number;
       funnel_data: { name: string; value: number }[];

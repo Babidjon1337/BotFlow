@@ -120,7 +120,7 @@
       ] });
     }
     if (path.startsWith('/api/bots/14/stats/chart')) return ok({ points: [ { date: '2026-08-25', sales: 2 }, { date: '2026-08-26', sales: 1 }, { date: '2026-08-27', sales: 3 } ] });
-    if (path.startsWith('/api/bots/14/stats')) return ok({ views: 1200, clicks: 340, sales: 12, revenue: 18000 });
+    if (path.startsWith('/api/bots/14/stats')) return ok({ views: 48, clicks: 32, sales: 12, paid_users: 8, conversion: 16.7, revenue: 18000, funnel_data: [] });
     if (path.startsWith('/api/bots/14/leads')) return ok({
       leads: [
         { telegram_id: 101, username: 'ivan_petrov', firstName: 'Иван', hasPaid: false, createdAt: '2026-08-28T10:00:00Z' },

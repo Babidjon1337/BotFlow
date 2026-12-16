@@ -63,7 +63,7 @@ from database.requests.broadcast_rq import (
 from database.requests.client_payment_rq import (
     ClientPaymentDeliveryRetryError,
     get_chart_data,
-    get_client_payment_stats,
+    get_bot_overview_stats,
     get_bulk_client_payment_stats,
     requeue_client_payment_delivery,
 )
@@ -3792,24 +3792,20 @@ async def get_bot_leads_endpoint(
 @api_router.get("/api/bots/{bot_id}/stats")
 async def get_bot_stats_endpoint(bot_id: int, request: Request):
     await get_owned_bot(bot_id, request)
-    leads, total = await get_leads_by_bot_id(bot_id, limit=10000)
-    views = total
-    clicks = sum(
-        1 for l in leads if l.current_step_id and l.current_step_id != "node_start"
-    )
-    sales, revenue = await get_client_payment_stats(bot_id)
-    conversion = round((sales / views * 100), 1) if views > 0 else 0.0
+    views, clicks, paid_users, sales, revenue = await get_bot_overview_stats(bot_id)
+    conversion = round(paid_users / views * 100, 1) if views else 0.0
 
     return {
         "views": views,
         "clicks": clicks,
         "sales": sales,
+        "paid_users": paid_users,
         "conversion": conversion,
         "revenue": revenue,
         "funnel_data": [
             {"name": "Запуск бота (/start)", "value": views},
             {"name": "Переход по воронке", "value": clicks},
-            {"name": "Оплата тарифа", "value": sales},
+            {"name": "Оплата тарифа", "value": paid_users},
         ],
         # Keep the response shape compatible without inventing a daily history.
         "chart_data": [],

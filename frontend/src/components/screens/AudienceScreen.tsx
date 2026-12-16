@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
   Users,
@@ -65,10 +65,12 @@ export const AudienceScreen: React.FC<AudienceScreenProps> = ({
 
   const [leads, setLeads] = useState<AudienceLead[] | null>(null);
   const [leadsTotal, setLeadsTotal] = useState(0);
+  const [loadedFor, setLoadedFor] = useState<string | null>(null);
+  const listRequest = useRef(0);
   const [page, setPage] = useState(1);
   const [loadingMore, setLoadingMore] = useState(false);
   const [isRefreshing, setIsRefreshing] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<{ key: string; message: string } | null>(null);
 
   // Selected lead for detail modal
   const [selectedLead, setSelectedLead] = useState<AudienceLead | null>(null);
@@ -76,11 +78,10 @@ export const AudienceScreen: React.FC<AudienceScreenProps> = ({
 
   // Load audience summary counts
   const loadSummary = useCallback(() => {
-    setSummaryLoading(true);
     apiService
       .getAudienceSummary(bot.id)
       .then((data) => setSummary(data))
-      .catch(() => setSummary({ all: 0, paid: 0, unpaid: 0 }))
+      .catch(() => setSummary(null))
       .finally(() => setSummaryLoading(false));
   }, [bot.id]);
 
@@ -91,6 +92,9 @@ export const AudienceScreen: React.FC<AudienceScreenProps> = ({
   // Load leads list
   const loadLeads = useCallback(
     (target: AudienceFilter, targetPage: number, append: boolean, query?: string) => {
+      const request = ++listRequest.current;
+      const key = JSON.stringify([bot.id, target, query ?? '']);
+      setError(null);
       if (append) {
         setLoadingMore(true);
       } else {
@@ -99,19 +103,23 @@ export const AudienceScreen: React.FC<AudienceScreenProps> = ({
       return apiService
         .getAudience(bot.id, target, targetPage, PAGE_SIZE, query)
         .then((data) => {
+          if (request !== listRequest.current) return;
           setLeads((prev) => (append ? [...(prev ?? []), ...data.leads] : data.leads));
           setLeadsTotal(data.total);
+          setLoadedFor(key);
           setPage(targetPage);
-          setError(null);
         })
         .catch((loadError) => {
-          setError(
-            loadError instanceof Error
+          if (request !== listRequest.current) return;
+          setError({
+            key,
+            message: loadError instanceof Error
               ? loadError.message
-              : 'Не удалось загрузить аудиторию'
-          );
+              : 'Не удалось загрузить аудиторию',
+          });
         })
         .finally(() => {
+          if (request !== listRequest.current) return;
           setLoadingMore(false);
           setIsRefreshing(false);
         });
@@ -132,13 +140,18 @@ export const AudienceScreen: React.FC<AudienceScreenProps> = ({
   };
 
   const handleLeadUpdated = () => {
+    setSummaryLoading(true);
     loadSummary();
     void loadLeads(segment, 1, false, searchQuery.trim() || undefined);
   };
 
-  const initialLoading = leads === null && isRefreshing;
-  const hasMore = page * PAGE_SIZE < leadsTotal;
-  const isAudienceEmpty = !summaryLoading && summary !== null && summary.all === 0;
+  const currentKey = JSON.stringify([bot.id, segment, searchQuery.trim()]);
+  const hasCurrentResults = loadedFor === currentKey;
+  const listError = error?.key === currentKey ? error.message : null;
+  const initialLoading = !hasCurrentResults && !listError;
+  const hasMore = hasCurrentResults && page * PAGE_SIZE < leadsTotal;
+  const isAudienceEmpty =
+    hasCurrentResults && !listError && leadsTotal === 0 && !summaryLoading && summary?.all === 0;
 
   return (
     <div className="w-full max-w-6xl mx-auto flex flex-col gap-6 pb-20">
@@ -154,7 +167,7 @@ export const AudienceScreen: React.FC<AudienceScreenProps> = ({
       <div className="grid grid-cols-3 gap-1.5 sm:gap-3">
         {SEGMENTS.map((item) => {
           const isSelected = segment === item.value;
-          const count = summary ? summary[item.value] : 0;
+          const count = summary?.[item.value];
 
           return (
             <button
@@ -184,7 +197,7 @@ export const AudienceScreen: React.FC<AudienceScreenProps> = ({
 
               <div className="mt-1 sm:mt-2 flex items-baseline gap-1 sm:gap-2">
                 <span className="font-accent tabular-nums text-lg sm:text-2xl font-bold text-foreground">
-                  {summaryLoading ? <Skeleton className="h-6 sm:h-8 w-12 sm:w-16" /> : formatNumber(count)}
+                  {summaryLoading ? <Skeleton className="h-6 sm:h-8 w-12 sm:w-16" /> : count === undefined ? '—' : formatNumber(count)}
                 </span>
                 <span className="text-[10px] sm:text-xs text-fg-tertiary">чел.</span>
               </div>
@@ -255,12 +268,16 @@ export const AudienceScreen: React.FC<AudienceScreenProps> = ({
       {/* Main Content Area */}
       <div className="mt-4 overflow-hidden rounded-3xl border border-border bg-card shadow-2xs">
         <div className="flex items-center justify-between border-b border-border px-5 py-3.5">
-          <span className="text-xs font-semibold text-fg-secondary">
-            Найдено: <strong className="text-foreground">{formatNumber(leadsTotal)}</strong> пользователей
+          <span className="text-xs font-semibold text-fg-secondary" role="status">
+            {initialLoading ? 'Загрузка списка…' : listError ? 'Результаты недоступны' : (
+              <>Найдено: <strong className="text-foreground">{formatNumber(leadsTotal)}</strong> пользователей</>
+            )}
           </span>
-          <span className="text-[11px] text-fg-tertiary">
-            Нажмите на пользователя для деталей и счёта
-          </span>
+          {hasCurrentResults && !listError && leadsTotal > 0 && (
+            <span className="text-[11px] text-fg-tertiary">
+              Нажмите на пользователя для деталей и счёта
+            </span>
+          )}
         </div>
 
         {/* Global Empty State */}
@@ -272,9 +289,9 @@ export const AudienceScreen: React.FC<AudienceScreenProps> = ({
               description={`Здесь появятся клиенты, запустившие вашего бота в ${platformLabel}. Вы сможете видеть их покупки, управлять подписками, возвратами и счетами.`}
             />
           </div>
-        ) : error ? (
+        ) : listError ? (
           <div className="px-4 py-12 text-center">
-            <p className="text-xs font-medium text-danger">{error}</p>
+            <p className="text-xs font-medium text-danger">{listError}</p>
             <Button
               variant="outline"
               size="sm"

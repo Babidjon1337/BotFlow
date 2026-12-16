@@ -3,7 +3,7 @@
 import uuid
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
-from typing import Any
+from typing import Any, NamedTuple
 
 from fastapi.encoders import jsonable_encoder
 from sqlalchemy import and_, delete, func, or_, select, update
@@ -21,17 +21,43 @@ class ClientPaymentDeliveryRetryError(ValueError):
     """A paid order cannot safely be retried at the requested moment."""
 
 
-async def get_client_payment_stats(bot_id: int) -> tuple[int, Decimal]:
+class BotOverviewStats(NamedTuple):
+    views: int
+    clicks: int
+    paid_users: int
+    sales: int
+    revenue: Decimal
+
+
+async def get_bot_overview_stats(bot_id: int) -> BotOverviewStats:
+    # Each lead contributes once to the funnel, but renewals still count as sales.
+    # A single query keeps the numerator and denominator on the same audience snapshot.
+    payments = (
+        select(
+            ClientPayment.lead_id,
+            func.count(ClientPayment.id).label("sales"),
+            func.sum(ClientPayment.amount).label("revenue"),
+            func.count(ClientPayment.id).filter(ClientPayment.amount > 0).label("paid"),
+        )
+        .where(ClientPayment.bot_id == bot_id, ClientPayment.status == "succeeded")
+        .group_by(ClientPayment.lead_id)
+        .subquery()
+    )
     async with async_session() as session:
         result = await session.execute(
             select(
-                func.count(ClientPayment.id),
-                func.coalesce(func.sum(ClientPayment.amount), Decimal("0.00")),
-            ).join(Lead, Lead.id == ClientPayment.lead_id)
-            .where(ClientPayment.bot_id == bot_id, ClientPayment.status == "succeeded", Lead.is_archived.is_(False))
+                func.count(Lead.id),
+                func.count(Lead.id).filter(Lead.current_step_id.not_in(("", "node_start"))),
+                func.count(Lead.id).filter(payments.c.paid > 0),
+                func.coalesce(func.sum(payments.c.sales), 0),
+                func.coalesce(func.sum(payments.c.revenue), Decimal("0.00")),
+            )
+            .select_from(Lead)
+            .outerjoin(payments, payments.c.lead_id == Lead.id)
+            .where(Lead.bot_id == bot_id, Lead.is_archived.is_(False))
         )
-        count, revenue = result.one()
-        return int(count or 0), Decimal(revenue or 0)
+        views, clicks, paid_users, sales, revenue = result.one()
+        return BotOverviewStats(int(views), int(clicks), int(paid_users), int(sales), Decimal(revenue))
 
 
 async def get_bulk_client_payment_stats(bot_ids: list[int]) -> dict[int, tuple[int, Decimal]]:
