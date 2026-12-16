@@ -22,7 +22,6 @@ import {
   Send,
   AlertCircle,
   RefreshCw,
-  Settings,
   Copy,
   LineChart,
   Play,
@@ -31,6 +30,8 @@ import {
  import { useAppState } from "../../providers/AppStateProvider";
 import { PageHeader } from "../common/PageHeader";
 import { AnimatedNumber } from "../common/AnimatedNumber";
+import { hasOnlinePaidOffer } from "../../utils/overviewReadiness";
+import { setIntegrationTarget } from "../../lib/integrationNav";
 
 
 
@@ -156,12 +157,12 @@ export const Home = () => {
     handleCreateBotClick: onCreateBot,
     isAdmin,
     blocks,
-    setSheet,
     setToastMessage,
   } = useAppState();
   const hasBot = appState.activeBot !== null;
   const isSubscribed = appState.subscriptionStatus === "active" || isAdmin;
-  const paymentTariffs = blocks.find((block) => block.id === "payment")?.tariffs ?? [];
+  const payment = blocks.find(block => block.id === "payment");
+  const checkoutNeedsCash = hasOnlinePaidOffer(payment) && !appState.activeBot?.hasPaymentCredentials;
 
   const [statsState, setStatsState] = useState<ResourceState<FunnelStats>>(emptyResource);
   const [statsRefreshKey, setStatsRefreshKey] = useState(0);
@@ -595,10 +596,8 @@ export const Home = () => {
       className="w-full max-w-6xl mx-auto flex flex-col gap-6 pb-20"
     >
       <PageHeader
-        kicker="Обзор"
         tone="blue"
         title="Обзор бота"
-        hint={appState.activeBot?.name}
         action={
           <button
             type="button"
@@ -612,6 +611,32 @@ export const Home = () => {
           </button>
         }
       />
+
+      {appState.activeBot?.status === "active" && checkoutNeedsCash && (
+        <section className="card-saas flex flex-col gap-3 p-4 sm:flex-row sm:items-center sm:justify-between sm:p-5" aria-labelledby="dashboard-cashier-alert">
+          <div className="flex min-w-0 items-start gap-3">
+            <div className="flex size-10 shrink-0 items-center justify-center rounded-xl bg-[var(--color-warning-soft)] text-[var(--color-warning)]">
+              <CreditCard size={19} aria-hidden="true" />
+            </div>
+            <div className="min-w-0">
+              <h2 id="dashboard-cashier-alert" className="text-[15px] font-semibold text-foreground">Онлайн-оплата недоступна</h2>
+              <p className="mt-1 text-[13px] leading-relaxed text-fg-secondary">
+                В сценарии есть платные предложения с онлайн-оплатой, но касса не подключена.
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              setIntegrationTarget("cashier");
+              setActiveTab("integrations");
+            }}
+            className="btn btn-primary min-h-11 shrink-0 px-4 text-[13px]"
+          >
+            Подключить кассу
+          </button>
+        </section>
+      )}
 
       {/* Bot Revenue Dashboard Header */}
       <div className="card-saas flex w-full flex-col p-5 sm:p-6">
@@ -643,17 +668,9 @@ export const Home = () => {
             <div className="flex items-center justify-between gap-3">
               <div className="flex min-w-0 items-center gap-2">
                 <span className="text-[13px] font-semibold text-[var(--color-foreground-secondary)]">Выручка</span>
-                <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-[var(--color-surface-2)] px-2 py-1 text-[11px] font-medium text-[var(--color-foreground-secondary)]" title="Период будет доступен после подключения истории аналитики">
+                <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-[var(--color-surface-2)] px-2 py-1 text-[11px] font-medium text-[var(--color-foreground-secondary)]">
                   <CalendarDays size={12} aria-hidden="true" /> За всё время
                 </span>
-              </div>
-              <div
-                className={`shrink-0 px-2.5 py-1 rounded-full text-[11px] font-bold flex items-center gap-1.5 ${appState.activeBot?.status === "active" ? "bg-[var(--color-success-soft)] text-[var(--color-success)]" : "bg-[var(--color-surface-2)] text-[var(--color-foreground-tertiary)]"}`}
-              >
-                {appState.activeBot?.status === "active" && (
-                  <span className="w-1.5 h-1.5 rounded-full bg-[var(--color-success)] animate-pulse" />
-                )}
-                {appState.activeBot?.status === "active" ? "Активен" : "Черновик"}
               </div>
             </div>
             <div>
@@ -695,22 +712,7 @@ export const Home = () => {
         </section>
       )}
 
-      {stats && appState.activeBot?.status === "active" && paymentTariffs.length > 0 && !appState.activeBot.hasPaymentCredentials && (
-        <section className="card-saas flex flex-col gap-4 p-4 sm:flex-row sm:items-center sm:justify-between sm:p-5" aria-labelledby="dashboard-next-step">
-          <div className="flex min-w-0 items-start gap-3">
-            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[var(--color-warning-soft)] text-[var(--color-warning)]">
-              <CreditCard size={19} aria-hidden="true" />
-            </div>
-            <div>
-              <h2 id="dashboard-next-step" className="text-[15px] font-semibold text-[var(--color-foreground)]">Приём оплаты не настроен</h2>
-              <p className="mt-1 text-[13px] leading-relaxed text-[var(--color-foreground-secondary)]">Добавьте реквизиты кассы, чтобы клиенты могли оплачивать выбранные тарифы.</p>
-            </div>
-          </div>
-          <button type="button" onClick={() => setSheet("bot_settings")} className="btn btn-primary h-10 shrink-0 px-4 text-[13px]"><Settings size={15} /> Настроить кассу</button>
-        </section>
-      )}
-
-      {stats && appState.activeBot?.status === "active" && (paymentTariffs.length === 0 || appState.activeBot.hasPaymentCredentials) && stats.views === 0 && (
+      {stats && appState.activeBot?.status === "active" && !checkoutNeedsCash && stats.views === 0 && (
         <section className="card-saas flex flex-col gap-4 p-4 sm:flex-row sm:items-center sm:justify-between sm:p-5" aria-labelledby="dashboard-next-step">
           <div className="flex min-w-0 items-start gap-3">
             <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[var(--color-primary-soft)] text-[var(--color-primary)]">
@@ -796,8 +798,8 @@ export const Home = () => {
               <div className="h-6 w-6 animate-spin rounded-full border-2 border-[var(--color-primary)] border-t-transparent" />
             </div>
           ) : chartData.length > 0 && chartData.some((d) => d.sales > 0 || d.users > 0) ? (
-            <div className="h-56 w-full">
-              <ResponsiveContainer width="100%" height="100%">
+            <div className="h-56 w-full min-w-0 overflow-clip">
+              <ResponsiveContainer width="100%" height="100%" minWidth={0}>
                 <RechartsLineChart data={chartData} margin={{ top: 4, right: 8, left: -24, bottom: 0 }}>
                   <defs>
                     <linearGradient id="salesGrad" x1="0" y1="0" x2="0" y2="1">
