@@ -175,6 +175,29 @@ async def delete_tariff(tariff_id: uuid.UUID | str) -> bool:
         return True
 
 
+async def get_tariff_paying_lead_counts(
+    bot_id: int, tariff_ids: list[uuid.UUID | str]
+) -> dict[str, int]:
+    # Count unique active leads with a successful positive payment per tariff.
+    if not tariff_ids:
+        return {}
+    async with async_session() as session:
+        result = await session.execute(
+            select(ClientPayment.tariff_id, func.count(func.distinct(ClientPayment.lead_id)))
+            .join(Lead, Lead.id == ClientPayment.lead_id)
+            .where(
+                ClientPayment.bot_id == bot_id,
+                ClientPayment.tariff_id.in_([str(tariff_id) for tariff_id in tariff_ids]),
+                ClientPayment.status == "succeeded",
+                ClientPayment.amount > 0,
+                Lead.bot_id == bot_id,
+                Lead.is_archived.is_(False),
+            )
+            .group_by(ClientPayment.tariff_id)
+        )
+        return {tariff_id: int(count) for tariff_id, count in result.all()}
+
+
 async def get_tariff_summary_stats(bot_id: int) -> dict[str, Any]:
     """Calculate summary metrics for all tariffs of a bot."""
     async with async_session() as session:
@@ -198,6 +221,9 @@ async def get_tariff_summary_stats(bot_id: int) -> dict[str, Any]:
             select(
                 func.count(func.distinct(ClientPayment.lead_id)),
                 func.coalesce(func.sum(ClientPayment.amount), Decimal("0.00")),
+                func.count(func.distinct(ClientPayment.lead_id)).filter(
+                    ClientPayment.amount > 0, Lead.bot_id == bot_id
+                ),
             ).join(Lead, Lead.id == ClientPayment.lead_id).where(
                 ClientPayment.bot_id == bot_id,
                 ClientPayment.status == "succeeded",
@@ -216,6 +242,7 @@ async def get_tariff_summary_stats(bot_id: int) -> dict[str, Any]:
             "total_tariffs": total_tariffs,
             "active_count": active_count,
             "total_buyers": total_buyers,
+            "unique_paying_leads": int(p_row[2] or 0),
             "total_revenue": total_revenue,
         }
 

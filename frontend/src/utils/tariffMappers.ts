@@ -267,7 +267,7 @@ export function mapBackendTariff(raw: Record<string, unknown>, idx = 0): TariffI
         : raw.isActive !== undefined
         ? Boolean(raw.isActive)
         : true,
-    buyersCount: Number(raw.total_buyers ?? raw.totalBuyers ?? raw.buyersCount) || 0,
+    buyersCount: Number(raw.uniquePayingLeads ?? raw.total_buyers ?? raw.totalBuyers ?? raw.buyersCount) || 0,
     revenue: Number(raw.total_revenue ?? raw.totalRevenue ?? raw.revenue) || 0,
     description: typeof raw.description === 'string' ? raw.description : undefined,
     managerUrl: (raw.manager_url as string) || (raw.managerUrl as string) || null,

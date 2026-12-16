@@ -175,6 +175,7 @@ class TariffApiResponse(BaseModel):
     deliverables: List[Dict[str, Any]] = Field(default_factory=list)
     total_buyers: int = Field(default=0, alias="totalBuyers")
     buyers_count: int = Field(default=0, alias="buyersCount")
+    unique_paying_leads: int = Field(default=0, alias="uniquePayingLeads")
     total_revenue: float = Field(default=0.0, alias="totalRevenue")
     revenue: float = Field(default=0.0, alias="revenue")
     created_at: Optional[str] = Field(None, alias="createdAt")
@@ -183,7 +184,7 @@ class TariffApiResponse(BaseModel):
     model_config = ConfigDict(populate_by_name=True)
 
     @classmethod
-    def from_orm_tariff(cls, tariff) -> "TariffApiResponse":
+    def from_orm_tariff(cls, tariff, *, unique_paying_leads: int = 0) -> "TariffApiResponse":
         created_str = (
             tariff.created_at.isoformat()
             if getattr(tariff, "created_at", None)
@@ -223,6 +224,7 @@ class TariffApiResponse(BaseModel):
             deliverables=list(raw_deliverables),
             total_buyers=buyers,
             buyers_count=buyers,
+            unique_paying_leads=unique_paying_leads,
             total_revenue=revenue_val,
             revenue=revenue_val,
             created_at=created_str,
@@ -237,6 +239,7 @@ class TariffStatsResponse(BaseModel):
     active_in_funnel_count: int = Field(..., alias="activeInFunnelCount")
     total_buyers: int = Field(..., alias="totalBuyers")
     buyers_count: int = Field(..., alias="buyersCount")
+    unique_paying_leads: int = Field(default=0, alias="uniquePayingLeads")
     total_revenue: float = Field(..., alias="totalRevenue")
 
     model_config = ConfigDict(populate_by_name=True)

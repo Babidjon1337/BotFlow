@@ -82,6 +82,7 @@ from database.requests.tariff_rq import (
     list_tariffs_by_bot_id,
     update_tariff,
     delete_tariff,
+    get_tariff_paying_lead_counts,
     get_tariff_summary_stats,
 )
 from services.funnel_tariff_sync import (
@@ -2130,6 +2131,7 @@ async def list_bot_tariffs_endpoint(bot_id: int, request: Request):
     """List all tariffs configured for a bot, along with summary statistics."""
     bot = await get_owned_bot(bot_id, request)
     tariffs = await list_tariffs_by_bot_id(bot_id)
+    paid_leads_by_tariff = await get_tariff_paying_lead_counts(bot_id, [t.id for t in tariffs])
     stats = await get_tariff_summary_stats(bot_id)
 
     # Determine which tariffs are actually present in the bot's payment funnel step
@@ -2148,7 +2150,9 @@ async def list_bot_tariffs_endpoint(bot_id: int, request: Request):
     tariff_responses = []
     active_in_funnel_count = 0
     for t in tariffs:
-        resp = TariffApiResponse.from_orm_tariff(t)
+        resp = TariffApiResponse.from_orm_tariff(
+            t, unique_paying_leads=paid_leads_by_tariff.get(str(t.id), 0)
+        )
         # If the bot has a payment node configured, presence in payment node determines active in funnel
         if has_payment_node:
             resp.is_active_in_funnel = (str(t.id) in funnel_tariff_ids) and resp.is_active
@@ -2168,6 +2172,7 @@ async def list_bot_tariffs_endpoint(bot_id: int, request: Request):
             "activeInFunnelCount": active_in_funnel_count,
             "totalBuyers": stats["total_buyers"],
             "buyersCount": stats["total_buyers"],
+            "uniquePayingLeads": stats["unique_paying_leads"],
             "totalRevenue": float(stats["total_revenue"]),
         },
     }
@@ -2188,6 +2193,7 @@ async def get_bot_tariffs_stats_endpoint(bot_id: int, request: Request):
         "activeInFunnelCount": stats["active_count"],
         "totalBuyers": stats["total_buyers"],
         "buyersCount": stats["total_buyers"],
+        "uniquePayingLeads": stats["unique_paying_leads"],
         "totalRevenue": float(stats["total_revenue"]),
     }
 
@@ -2304,7 +2310,10 @@ async def get_tariff_endpoint(
     tariff = await get_tariff_by_id(tariff_id)
     if not tariff or tariff.bot_id != bot_id:
         raise HTTPException(status_code=404, detail="Тариф не найден")
-    return TariffApiResponse.from_orm_tariff(tariff).model_dump(by_alias=True)
+    paid_leads = await get_tariff_paying_lead_counts(bot_id, [tariff.id])
+    return TariffApiResponse.from_orm_tariff(
+        tariff, unique_paying_leads=paid_leads.get(str(tariff.id), 0)
+    ).model_dump(by_alias=True)
 
 
 @api_router.put(
@@ -2322,6 +2331,7 @@ async def update_tariff_endpoint(
     if not tariff or tariff.bot_id != bot_id:
         raise HTTPException(status_code=404, detail="Тариф не найден")
 
+    paid_leads = await get_tariff_paying_lead_counts(bot_id, [tariff.id])
     deliverables_data = (
         [d.model_dump(by_alias=True) for d in body.deliverables]
         if body.deliverables is not None
@@ -2350,7 +2360,9 @@ async def update_tariff_endpoint(
     except Exception as exc:
         logger.warning("Не удалось синхронизировать тариф с воронкой: %s", exc)
 
-    return TariffApiResponse.from_orm_tariff(updated).model_dump(by_alias=True)
+    return TariffApiResponse.from_orm_tariff(
+        updated, unique_paying_leads=paid_leads.get(str(updated.id), 0)
+    ).model_dump(by_alias=True)
 
 
 @api_router.delete("/api/bots/{bot_id}/tariffs/{tariff_id}")
