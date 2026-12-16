@@ -1,4 +1,4 @@
-import { useEffect, useRef, type ReactNode } from 'react';
+import { useCallback, useEffect, useRef, type ReactNode } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
 import { BOT_VIEWS } from '../../routes';
 import type { AccountTab, AppRoute, BotView } from '../../routes';
@@ -55,6 +55,12 @@ export function AppShell({
   children,
 }: AppShellProps) {
   const botNavRef = useRef<HTMLElement>(null);
+  const resetScrollForScreen = useCallback((screen: HTMLDivElement | null) => {
+    // AnimatePresence keeps the previous route mounted for its exit transition.
+    // Reset when the next route actually mounts, not on unrelated modal updates.
+    const scroller = screen?.closest<HTMLElement>('[data-app-scroll-container]');
+    if (scroller) scroller.scrollTop = 0;
+  }, []);
   const activeBotView = route.level === 'bot' ? route.view : undefined;
   useEffect(() => {
     const nav = botNavRef.current;
@@ -167,6 +173,7 @@ export function AppShell({
             >
               <AnimatePresence mode="wait" initial={false}>
                 <motion.div
+                  ref={resetScrollForScreen}
                   key={route.level === 'account' ? `acc-${route.tab}` : `bot-${activeBot?.id ?? ''}-${route.view}`}
                   initial={{ opacity: 0, y: 8 }}
                   animate={{ opacity: 1, y: 0 }}
