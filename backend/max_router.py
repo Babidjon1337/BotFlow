@@ -56,6 +56,8 @@ async def get_max_connection(bot_id: int, request: Request):
 @max_router.post("/api/bots/{bot_id}/max", response_model=MaxConnectionResponse)
 async def connect_max(bot_id: int, request: Request, body: MaxConnectionRequest):
     bot = await get_owned_max_bot(bot_id, request)
+    if bot.platform != "max":
+        raise HTTPException(409, "Для MAX создайте отдельного бота. Мессенджер изменить нельзя.")
     if bot.tg_bot_id is not None or bot.bot_token_enc:
         raise HTTPException(status_code=409, detail="К этому боту уже подключён Telegram.")
     if bot.status == "archived":

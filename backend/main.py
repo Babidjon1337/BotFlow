@@ -307,7 +307,7 @@ async def client_bots_webhook(bot_db_id: int, request: Request):
     bot_config = await get_bot_by_id(bot_db_id)
     if not bot_config:
         raise HTTPException(status_code=404, detail="Бот не найден.")
-    if getattr(bot_config, "platform", "telegram") == "max":
+    if getattr(bot_config, "platform", "telegram") != "telegram" or not bot_config.bot_token_enc:
         raise HTTPException(status_code=404, detail="Бот Telegram не найден.")
 
     try:
@@ -421,13 +421,13 @@ async def _process_payment_webhook(
                     bot_config = await session.scalar(
                         select(BotConfig).where(
                             BotConfig.payment_provider == normalized_provider,
-                            BotConfig.platform != "max",
+                            BotConfig.platform == "telegram",
                         )
                     )
 
         if not bot_config:
             raise HTTPException(status_code=404, detail="Бот не найден.")
-        if max_bot_config_id is None and getattr(bot_config, "platform", "telegram") == "max":
+        if max_bot_config_id is None and getattr(bot_config, "platform", "telegram") != "telegram":
             raise HTTPException(status_code=404, detail="Бот Telegram не найден.")
 
         verified_payment = await verify_payment_notification(

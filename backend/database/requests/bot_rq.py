@@ -9,7 +9,7 @@ from config import ADMIN_TELEGRAM_IDS
 
 
 class BotPlatformConflict(Exception):
-    """The bot already has an integration with another platform."""
+    """The messenger is fixed at creation, independent of the current credentials."""
 
 
 async def get_bot_by_id(id: int) -> BotConfig | None:
@@ -33,6 +33,7 @@ async def get_published_bots_for_webhook_check() -> list[BotConfig]:
                     BotConfig.lifecycle_status == "published",
                     BotConfig.lifecycle_status.is_(None),
                 ),
+                BotConfig.platform == "telegram",
                 BotConfig.bot_token_enc.is_not(None),
                 BotConfig.tg_bot_id.is_not(None),
             )
@@ -310,8 +311,13 @@ async def create_bot_config(
     payment_creds_enc: Optional[bytes] = None,
     offer_url: Optional[str] = None,
     offer_installments: bool = False,
+    platform: str = "telegram",
 ) -> BotConfig:
     """Создает нового бота через конструктор API."""
+    if platform not in ("telegram", "max") or (
+        platform != "telegram" and (tg_bot_id is not None or bot_token_enc is not None)
+    ):
+        raise BotPlatformConflict("Invalid bot platform or credentials")
     async with async_session() as session:
         # Схема по умолчанию (пустой V2)
         default_funnel = {
@@ -331,6 +337,7 @@ async def create_bot_config(
 
         bot = BotConfig(
             owner_id=owner_id,
+            platform=platform,
             display_name=display_name,
             tg_bot_id=tg_bot_id,
             username=username,
@@ -354,8 +361,12 @@ async def update_bot_config(bot_id: int, **kwargs: Any) -> BotConfig | None:
         bot = await session.get(BotConfig, bot_id, with_for_update=True)
         if not bot:
             return None
-        if bot.platform == "max" and (kwargs.get("tg_bot_id") or kwargs.get("bot_token_enc")):
-            raise BotPlatformConflict("Bot already has a MAX connection")
+        if kwargs.pop("platform", bot.platform) != bot.platform:
+            raise BotPlatformConflict("Cannot change the messenger of an existing bot")
+        if bot.platform != "telegram" and (
+            kwargs.get("tg_bot_id") is not None or kwargs.get("bot_token_enc") is not None
+        ):
+            raise BotPlatformConflict("Telegram credentials require a Telegram bot")
         for key, val in kwargs.items():
             if hasattr(bot, key):
                 setattr(bot, key, val)

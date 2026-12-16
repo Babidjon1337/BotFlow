@@ -38,6 +38,7 @@ class AuthRequest(BaseModel):
 
 
 class BillingCheckoutRequest(BaseModel):
+    platform: Literal["telegram", "max"] | None = None
     auto_renew: bool = Field(False, alias="autoRenew")
     confirmed_amount_rub: int = Field(alias="confirmedAmountRub", gt=0)
     product: str
@@ -66,6 +67,7 @@ class BillingAutoRenewRequest(BaseModel):
 
 
 class BillingActivateBotRequest(BaseModel):
+    platform: Literal["telegram", "max"] | None = None
     email: str
     auto_renew: bool = Field(False, alias="autoRenew")
     card_id: str = Field(alias="cardId")
@@ -149,6 +151,7 @@ class ChatDeliveryVerifyRequest(BaseModel):
 
 
 class BotCreateApiRequest(BaseModel):
+    platform: Literal["telegram", "max"] = "telegram"
     token: Optional[str] = Field(None, description="Токен бота от BotFather; для черновика не обязателен")
     display_name: str = Field(default="Мой бот", alias="displayName")
     offer_url: Optional[str] = Field(None, alias="offerUrl")
@@ -161,6 +164,8 @@ class BotCreateApiRequest(BaseModel):
 
 
 class BotUpdateApiRequest(BaseModel):
+    # Optional assertion for clients sending a full model, never a writable field.
+    platform: Literal["telegram", "max"] | None = None
     token: Optional[str] = None
     display_name: Optional[str] = Field(None, alias="displayName")
     offer_url: Optional[str] = Field(None, alias="offerUrl")

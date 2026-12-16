@@ -13,7 +13,7 @@ from services.security import crypto
 async def test_max_connection_registers_webhook_and_hides_credentials(monkeypatch):
     async def get_owned_bot(bot_id, request):
         request.state.db_user = SimpleNamespace(id=12)
-        return SimpleNamespace(owner_id=12, status="draft", tg_bot_id=None, bot_token_enc=None)
+        return SimpleNamespace(owner_id=12, platform="max", status="draft", tg_bot_id=None, bot_token_enc=None)
 
     api = SimpleNamespace(
         get_me=AsyncMock(return_value={"user_id": 9223372036854775807, "is_bot": True}),

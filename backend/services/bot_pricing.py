@@ -10,7 +10,7 @@ from dataclasses import dataclass
 
 
 BASE_SCENARIO_TYPE = "sales_funnel"
-CURRENT_PLATFORM = "telegram"
+SUPPORTED_PLATFORMS = frozenset({"telegram", "max"})
 BASE_MONTHLY_PRICE_MINOR = 99_000
 CURRENCY_RUB = "RUB"
 
@@ -41,11 +41,7 @@ class BotQuote:
 
 
 class BotPricingService:
-    """Quote only the current Telegram sales-funnel product.
-
-    VK, MAX and future scenarios may be displayed as Soon by clients, but they
-    must not be priced or passed to checkout until their capability exists.
-    """
+    """One sales funnel, one fixed messenger, the same base price."""
 
     def quote(self, scenario_type: str, platforms: Iterable[str]) -> BotQuote:
         if scenario_type != BASE_SCENARIO_TYPE:
@@ -54,12 +50,10 @@ class BotPricingService:
             )
 
         normalized_platforms = tuple(sorted(set(platforms)))
-        if not normalized_platforms:
-            raise UnsupportedPlatformError(
-                "A published bot requires at least one platform"
-            )
+        if len(normalized_platforms) != 1:
+            raise UnsupportedPlatformError("A bot requires exactly one platform")
 
-        unsupported = set(normalized_platforms) - {CURRENT_PLATFORM}
+        unsupported = set(normalized_platforms) - SUPPORTED_PLATFORMS
         if unsupported:
             names = ", ".join(sorted(unsupported))
             raise UnsupportedPlatformError(

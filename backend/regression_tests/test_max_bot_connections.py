@@ -37,10 +37,12 @@ async def test_max_connection_migration_and_storage(monkeypatch):
             ))
             await connection.execute(text(
                 "INSERT INTO bots (id, owner_id, tg_bot_id) VALUES "
-                "(1, 10, 7000000000), (2, 20, NULL), (3, 10, NULL)"
+                "(1, 10, 7000000000), (2, 20, NULL), (3, 10, NULL), (5, 10, NULL)"
             ))
             await connection.run_sync(run_migration, migration.upgrade)
             await connection.run_sync(run_migration, platform_migration.upgrade)
+            # New MAX drafts have their platform selected before token binding.
+            await connection.execute(text("UPDATE bots SET platform = 'max' WHERE id IN (2, 3)"))
 
         assert await max_bot_rq.get_max_bot_connection(1) is None
 
@@ -58,6 +60,10 @@ async def test_max_connection_migration_and_storage(monkeypatch):
         assert await save(4, 10, 5000000000) is None
         with pytest.raises(max_bot_rq.MaxBotConnectionConflict):
             await save(1, 10, 5000000000)
+
+        with pytest.raises(max_bot_rq.MaxBotConnectionConflict):
+            await save(5, 10, 5000000000)  # Telegram draft with no token
+        assert await max_bot_rq.get_max_bot_connection(5) is None
 
         class SubscriptionError(Exception):
             pass

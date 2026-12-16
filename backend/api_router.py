@@ -45,6 +45,7 @@ from database.requests.bot_rq import (
     update_bot_funnel,
     set_media_sync_done,
 )
+from database.requests.max_bot_rq import get_max_bot_connection
 from database.requests.user_rq import (
     reset_bot_crm,
     get_lead,
@@ -217,6 +218,25 @@ async def _tariffs_for_bot(bot) -> list:
     return []
 
 
+def _check_platform(bot, body) -> None:
+    """A client may echo the saved messenger but can never choose a new one."""
+    if "platform" in body.model_fields_set and body.platform != getattr(bot, "platform", "telegram"):
+        raise HTTPException(409, "Мессенджер изменить нельзя. Создайте отдельного бота.")
+
+
+def _quote_for_bot(bot):
+    scenario_type = getattr(bot, "scenario_type", None) or BASE_SCENARIO_TYPE
+    try:
+        return bot_pricing_service.quote(scenario_type, {getattr(bot, "platform", "telegram")})
+    except (UnsupportedScenarioError, UnsupportedPlatformError) as exc:
+        raise HTTPException(400, "Этот сценарий или мессенджер пока недоступен для оплаты.") from exc
+
+
+async def _missing_max_connection(bot) -> bool:
+    # MAX can now be chosen before a token has been verified.
+    return getattr(bot, "platform", None) == "max" and await get_max_bot_connection(bot.id) is None
+
+
 async def _readiness_for_bot(bot) -> tuple[bool, list[str]]:
     """Return the only publishability decision used by API endpoints."""
     connected_chats = await list_connected_chats(bot.id)
@@ -229,12 +249,15 @@ async def _readiness_for_bot(bot) -> tuple[bool, list[str]]:
         bot_tariffs=bot_tariffs,
         platform=getattr(bot, "platform", "telegram"),
     )
+    if await _missing_max_connection(bot):
+        return False, ["Подключите бота MAX в разделе «Интеграции».", *readiness.reasons]
     return readiness.is_ready, list(readiness.reasons)
 
 
 def _readiness_reason_details(reasons: list[str]) -> list[dict[str, str]]:
     """Add stable machine codes without changing legacy user-facing reasons."""
     codes = (
+        ("Подключите бота MAX", "messenger_missing"),
         ("Сохраните воронку", "funnel_format_invalid"),
         ("Добавьте блок", "required_node_missing"),
         ("Заполните текст", "message_content_missing"),
@@ -327,6 +350,9 @@ async def _toggle_client_bot(
     new_status = (
         "active" if action in ["start", "active", "activate", "true", "1"] else "draft"
     )
+
+    if new_status == "active" and await _missing_max_connection(bot):
+        raise HTTPException(409, "Подключите бота MAX в разделе «Интеграции».")
 
     dedicated_subscription = (
         await get_bot_subscription(bot.id) if new_status == "active" else None
@@ -1324,18 +1350,13 @@ async def create_billing_checkout(request: Request, body: BillingCheckoutRequest
     user = await create_user_if_not_exists(telegram_id=current_user.telegram_id)
     if not body.bot_id:
         raise HTTPException(422, "Выберите бота для оплаты.")
+    bot = await get_owned_bot(int(body.bot_id), request)
+    _check_platform(bot, body)
+    await _check_purchase(bot, user)
     user = await _receipt_owner(user, body.email)
     try:
         # Итог берём из серверного квоута бота: база 990 ₽ + доплаты за функционал.
-        quote_total_rub: int | None = None
-        bot_id: int | None = None
-        if body.bot_id:
-            bot = await get_owned_bot(int(body.bot_id), request)
-            await _check_purchase(bot, user)
-            bot_id = bot.id
-            scenario_type = getattr(bot, "scenario_type", None) or BASE_SCENARIO_TYPE
-            quote = bot_pricing_service.quote(scenario_type, {"telegram"})
-            quote_total_rub = quote.total_minor // 100
+        quote_total_rub = _quote_for_bot(bot).total_minor // 100
         if body.confirmed_amount_rub != quote_total_rub:
             raise HTTPException(409, "Стоимость изменилась. Обновите страницу.")
         checkout = await create_checkout(
@@ -1343,11 +1364,9 @@ async def create_billing_checkout(request: Request, body: BillingCheckoutRequest
             body.product,
             receipt_email=user.email, auto_renew=body.auto_renew,
             amount_rub=quote_total_rub,
-            bot_id=bot_id,
+            bot_id=bot.id,
             offer_accepted=body.offer_accepted,
         )
-    except (UnsupportedScenarioError, UnsupportedPlatformError) as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
     except BillingError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     return checkout
@@ -1535,6 +1554,7 @@ async def activate_bot_with_saved_card(request: Request, body: BillingActivateBo
     if not body.offer_accepted:
         raise HTTPException(status_code=422, detail="Подтвердите оферту и сумму списания.")
     bot = await get_owned_bot(body.bot_id, request)
+    _check_platform(bot, body)
     current_user = await get_current_user(request)
     user = await create_user_if_not_exists(telegram_id=current_user.telegram_id)
     if bot.has_lifetime_license or is_pro_active(user):
@@ -1543,8 +1563,7 @@ async def activate_bot_with_saved_card(request: Request, body: BillingActivateBo
     now = datetime.now(timezone.utc)
     if subscription and bot_entitlement_service.can_publish(subscription) and subscription.ends_at and subscription.ends_at > now:
         return await _toggle_client_bot(bot, request, action="start", allow_admin_entitlement_bypass=False)
-    scenario_type = getattr(bot, "scenario_type", None) or BASE_SCENARIO_TYPE
-    amount = bot_pricing_service.quote(scenario_type, {"telegram"}).total_minor // 100
+    amount = _quote_for_bot(bot).total_minor // 100
     if amount != body.confirmed_amount_rub:
         raise HTTPException(status_code=409, detail={"message": "Цена изменилась. Проверьте сумму и подтвердите ещё раз.", "amountRub": amount})
     if not user.subscription_payment_method_enc:
@@ -1690,6 +1709,8 @@ async def list_bots(request: Request):
 @api_router.post("/api/bots")
 async def create_bot(request: Request, body: BotCreateApiRequest):
     current_user = await get_current_user(request)
+    if body.platform != "telegram" and body.token:
+        raise HTTPException(409, "Токен MAX подключается в разделе «Интеграции» после создания бота.")
     user = await create_user_if_not_exists(telegram_id=current_user.telegram_id)
     is_admin = current_user.telegram_id in ADMIN_TELEGRAM_IDS
     target_owner = user
@@ -1732,8 +1753,8 @@ async def create_bot(request: Request, body: BotCreateApiRequest):
             me = await temp_bot.get_me()
             tg_bot_id = me.id
             username = me.username
-        except Exception as e:
-            logger.error(f"Ошибка валидации токена: {e}")
+        except Exception:
+            logger.warning("Не удалось проверить токен бота Telegram.")
             raise HTTPException(
                 status_code=400,
                 detail="Неверный токен Telegram бота. Проверьте токен от @BotFather.",
@@ -1754,6 +1775,7 @@ async def create_bot(request: Request, body: BotCreateApiRequest):
 
     bot = await create_bot_config(
         owner_id=target_owner.id,
+        platform=body.platform,
         display_name=body.display_name,
         tg_bot_id=tg_bot_id,
         username=username,
@@ -1815,6 +1837,10 @@ async def update_bot(bot_id: int, request: Request, body: BotUpdateApiRequest):
     bot = await get_owned_bot(bot_id, request)
     current_user = await get_current_user(request)
 
+    _check_platform(bot, body)
+    if body.token and getattr(bot, "platform", "telegram") != "telegram":
+        raise HTTPException(409, "Для Telegram создайте отдельного бота. Мессенджер изменить нельзя.")
+
     update_data = {}
     token_changed = False
     effective_provider = body.payment_provider or bot.payment_provider
@@ -1863,8 +1889,6 @@ async def update_bot(bot_id: int, request: Request, body: BotUpdateApiRequest):
         )
 
     if body.token:
-        if getattr(bot, "platform", None) == "max":
-            raise HTTPException(409, "Этот бот уже подключён к MAX.")
         if bot.is_token_locked and not (
             is_pro_active(bot.owner) or current_user.telegram_id in ADMIN_TELEGRAM_IDS
         ):
@@ -1877,6 +1901,12 @@ async def update_bot(bot_id: int, request: Request, body: BotUpdateApiRequest):
         try:
             temp_bot = Bot(token=body.token, session=request.app.state.session)
             me = await temp_bot.get_me()
+        except Exception as exc:
+            raise HTTPException(400, "Проверьте токен Telegram от @BotFather.") from exc
+        existing = await get_bot_by_tg_id(me.id)
+        if existing and existing.id != bot.id:
+            raise HTTPException(409, "Этот бот уже добавлен в систему.")
+        try:
             update_data["tg_bot_id"] = me.id
             update_data["username"] = me.username
             await temp_bot.set_webhook(
@@ -1885,8 +1915,8 @@ async def update_bot(bot_id: int, request: Request, body: BotUpdateApiRequest):
                 drop_pending_updates=True,
                 allowed_updates=CLIENT_BOT_ALLOWED_UPDATES,
             )
-        except Exception as e:
-            raise HTTPException(status_code=400, detail=f"Неверный токен: {e}")
+        except Exception as exc:
+            raise HTTPException(502, "Не удалось подключить вебхук Telegram.") from exc
         update_data["bot_token_enc"] = crypto.encrypt(body.token)
         update_data["media_sync_done"] = False
         # Keep the webhook only for the owner's /start synchronization, but do
@@ -2010,8 +2040,7 @@ async def get_bot_readiness(bot_id: int, request: Request):
 async def get_bot_quote(bot_id: int, request: Request):
     """Return the server-authoritative v1 quote without enabling checkout."""
     bot = await get_owned_bot(bot_id, request)
-    scenario_type = getattr(bot, "scenario_type", None) or BASE_SCENARIO_TYPE
-    quote = bot_pricing_service.quote(scenario_type, {"telegram"})
+    quote = _quote_for_bot(bot)
     return {
         "scenarioType": quote.scenario_type,
         "platforms": list(quote.platforms),
@@ -2067,6 +2096,9 @@ async def get_connected_chats_endpoint(bot_id: int, request: Request):
             {"id": str(c.id), "chatId": c.chat_id, "title": c.title, "chatType": "group"}
             for c in chats if c.chat_type in ("chat", "group", "supergroup")
         ]}
+
+    if not bot_config.bot_token_enc:
+        return {"chats": []}
 
     # Live verification
     from aiogram import Bot
@@ -2436,7 +2468,10 @@ async def save_bot_funnel_endpoint(
             bot_id, saved_bot.lifecycle_status, saved_bot.pause_reason
         )
         stopped = True
-    elif saved_bot and saved_bot.status == "draft" and readiness.is_ready:
+    elif (
+        saved_bot and saved_bot.status == "draft" and readiness.is_ready
+        and not await _missing_max_connection(saved_bot)
+    ):
         await bot_lifecycle_service.transition(saved_bot, "ready")
         saved_bot = await set_bot_lifecycle_state(
             bot_id, saved_bot.lifecycle_status, saved_bot.pause_reason
@@ -2467,7 +2502,8 @@ async def save_bot_funnel_endpoint(
 @api_router.post("/api/bots/{bot_id}/media-sync")
 async def sync_bot_media(bot_id: int, request: Request):
     bot = await get_owned_bot(bot_id, request)
-    from database.requests.bot_rq import set_media_sync_done
+    if getattr(bot, "platform", "telegram") != "telegram":
+        raise HTTPException(409, "Синхронизация через /start доступна только в Telegram.")
     await set_media_sync_done(bot.id, True)
 
     current_user = getattr(request.state, "user", None)
@@ -2509,6 +2545,8 @@ async def upload_bot_media(
     bot = await get_owned_bot(bot_id, request)
     is_max = bot.platform == "max"
     if not bot.media_sync_done:
+        if is_max:
+            raise HTTPException(409, "Подключите бота MAX в разделе «Интеграции».")
         raise HTTPException(
             status_code=409,
             detail="Сначала нажмите /start в созданном боте для синхронизации.",
@@ -2896,6 +2934,8 @@ async def _save_max_funnel_photo(bot, node_id, payload, file):
 async def create_large_media_session(bot_id: int, request: Request):
     """Create a temporary session for uploading large media via the user's Telegram bot."""
     bot = await get_owned_bot(bot_id, request)
+    if getattr(bot, "platform", "telegram") != "telegram":
+        raise HTTPException(409, "Загрузка через бота доступна только в Telegram.")
     current_user = None
     try:
         current_user = await get_current_user(request)

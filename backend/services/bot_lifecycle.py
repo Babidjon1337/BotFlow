@@ -79,6 +79,7 @@ class BotLifecycleService:
             has_payment_credentials=bool(getattr(bot, "payment_creds_enc", None)),
             connected_chat_ids=connected_chat_ids,
             bot_tariffs=tariffs,
+            platform=getattr(bot, "platform", "telegram"),
         )
 
     async def transition(

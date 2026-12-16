@@ -43,13 +43,17 @@ async def save_max_bot_connection(
             bot = await session.scalar(
                 select(BotConfig)
                 .options(
-                    load_only(BotConfig.tg_bot_id, BotConfig.bot_token_enc, BotConfig.status)
+                    load_only(
+                        BotConfig.platform, BotConfig.tg_bot_id, BotConfig.bot_token_enc, BotConfig.status
+                    )
                 )
                 .where(BotConfig.id == bot_id, BotConfig.owner_id == owner_id)
                 .with_for_update()
             )
             if bot is None:
                 return None
+            if bot.platform != "max":
+                raise MaxBotConnectionConflict("MAX credentials require a MAX bot")
             if bot.tg_bot_id is not None or bot.bot_token_enc:
                 raise MaxBotConnectionConflict("Bot already has a Telegram connection")
             if bot.status == "archived":
@@ -78,7 +82,6 @@ async def save_max_bot_connection(
                 webhook_secret = crypto.decrypt(connection.webhook_secret_enc)
                 connection.token_enc = token_enc
 
-            bot.platform = "max"
             bot.username = (username or f"max_{max_bot_id}")[:255]
             bot.media_sync_done = True
             await session.flush()
