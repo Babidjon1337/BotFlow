@@ -1,7 +1,8 @@
-import React, { useState, useEffect } from 'react';
+import React, { useEffect, useId, useRef, useState } from 'react';
 import { motion } from 'framer-motion';
 import {
   X,
+  ChevronDown,
   ExternalLink,
   CreditCard,
   RotateCcw,
@@ -68,6 +69,44 @@ export const LeadDetailModal: React.FC<LeadDetailModalProps> = ({
   const platformLabel = platform === 'max' ? 'MAX' : 'Telegram';
   const { showConfirm } = useAlert();
   const { setToastMessage, setToastType } = useAppState();
+
+  const titleId = useId();
+  const closeRef = useRef<HTMLButtonElement>(null);
+  const leadId = lead?.id;
+
+  useEffect(() => {
+    if (!isOpen || leadId === undefined) return;
+    const previouslyFocused = document.activeElement;
+    const frame = window.requestAnimationFrame(() => closeRef.current?.focus());
+    return () => {
+      window.cancelAnimationFrame(frame);
+      if (previouslyFocused instanceof HTMLElement && previouslyFocused.isConnected) {
+        previouslyFocused.focus({ preventScroll: true });
+      }
+    };
+  }, [isOpen, leadId]);
+
+  const handleDialogKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      event.stopPropagation();
+      onClose();
+      return;
+    }
+    if (event.key !== 'Tab') return;
+    const controls = Array.from(event.currentTarget.querySelectorAll<HTMLElement>(
+      'a[href], button:not([disabled]), summary, input:not([disabled]), select:not([disabled]), textarea:not([disabled])'
+    )).filter((control) => control.getClientRects().length > 0);
+    const first = controls[0];
+    const last = controls[controls.length - 1];
+    if (event.shiftKey && document.activeElement === first) {
+      event.preventDefault();
+      last?.focus();
+    } else if (!event.shiftKey && document.activeElement === last) {
+      event.preventDefault();
+      first?.focus();
+    }
+  };
 
   const [detail, setDetail] = useState<LeadDetailResponse | null>(null);
   const [isLoading, setIsLoading] = useState(true);
@@ -297,34 +336,38 @@ export const LeadDetailModal: React.FC<LeadDetailModalProps> = ({
       }}
     >
       <motion.div
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby={titleId}
+        onKeyDown={handleDialogKeyDown}
         initial={{ opacity: 0, y: 30 }}
         animate={{ opacity: 1, y: 0 }}
         exit={{ opacity: 0, y: 30 }}
         transition={{ duration: 0.2, ease: 'easeOut' }}
-        className="flex max-h-[92vh] w-full flex-col overflow-hidden rounded-t-[24px] border border-border bg-card shadow-2xl sm:max-w-2xl sm:w-full sm:rounded-[24px]"
+        className="flex max-h-[92dvh] w-full flex-col overflow-hidden rounded-t-[24px] border border-border bg-card shadow-2xl sm:max-w-2xl sm:w-full sm:rounded-[24px]"
       >
         {/* Header */}
-        <div className="sticky top-0 z-10 flex shrink-0 items-center justify-between border-b border-border bg-card px-6 py-4">
+        <div className="sticky top-0 z-10 flex shrink-0 items-center justify-between border-b border-border bg-card px-4 py-3 sm:px-6">
           <div className="flex items-center gap-3 min-w-0">
             <div className="flex size-10 shrink-0 items-center justify-center rounded-full bg-primary/10 text-primary font-bold text-base">
               {(currentLead.firstName || currentLead.username || '?').slice(0, 1).toUpperCase()}
             </div>
             <div className="min-w-0">
-              <div className="flex items-center gap-2">
-                <h2 className="truncate text-base font-bold text-foreground">
-                  {currentLead.firstName || currentLead.username || `ID ${currentLead.telegramId}`}
+              <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                <h2 id={titleId} className="min-w-0 break-words text-base font-bold text-foreground">
+                  Карточка клиента: {currentLead.firstName || currentLead.username || `ID ${currentLead.telegramId}`}
                 </h2>
-                {currentLead.username && platform === 'max' && <span className="text-xs text-fg-secondary">@{currentLead.username}</span>}
+                {currentLead.username && platform === 'max' && <span className="min-w-0 break-all text-xs text-fg-secondary">@{currentLead.username}</span>}
                 {currentLead.username && platform !== 'max' && (
                   <a
                     href={`https://t.me/${currentLead.username}`}
                     target="_blank"
                     rel="noreferrer"
-                    className="inline-flex items-center gap-1 text-xs text-primary hover:underline"
+                    className="inline-flex min-w-0 max-w-full items-center gap-1 break-all text-xs text-primary hover:underline"
                     title="Открыть в Telegram"
                   >
-                    @{currentLead.username}
-                    <ExternalLink size={11} />
+                    <span className="min-w-0 break-all">@{currentLead.username}</span>
+                    <ExternalLink aria-hidden="true" size={11} className="shrink-0" />
                   </a>
                 )}
               </div>
@@ -335,15 +378,17 @@ export const LeadDetailModal: React.FC<LeadDetailModalProps> = ({
           </div>
           <button
             type="button"
+            ref={closeRef}
+            aria-label="Закрыть карточку клиента"
             onClick={onClose}
-            className="flex size-8 shrink-0 items-center justify-center rounded-full text-fg-secondary transition-colors hover:bg-muted hover:text-foreground"
+            className="flex size-11 shrink-0 items-center justify-center rounded-full text-fg-secondary transition-colors hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-primary"
           >
-            <X className="size-5" />
+            <X aria-hidden="true" className="size-5" />
           </button>
         </div>
 
         {/* Content */}
-        <div className="flex-1 space-y-6 overflow-y-auto p-6 text-foreground">
+        <div className="min-h-0 flex-1 space-y-5 overflow-y-auto overscroll-contain p-4 text-foreground sm:p-6">
           {/* Summary Pills */}
           <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
             <div className="rounded-xl border border-border bg-muted/40 p-3">
@@ -366,28 +411,16 @@ export const LeadDetailModal: React.FC<LeadDetailModalProps> = ({
             </div>
           </div>
 
-          {activeGrantsCount > 0 && (
-            <button
-              type="button"
-              disabled={isRestrictingAccess}
-              onClick={handleRestrictAccess}
-              className="inline-flex w-full items-center justify-center gap-2 rounded-xl border border-danger/30 px-3 py-2 text-xs font-semibold text-danger transition-colors hover:bg-danger-soft disabled:opacity-50"
-            >
-              {isRestrictingAccess ? <Loader2 size={14} className="animate-spin" /> : <ShieldOff size={14} />}
-              Ограничить доступ к закрытым чатам ({activeGrantsCount})
-            </button>
-          )}
-
           {/* Loading state */}
           {isLoading && (
-            <div className="flex items-center justify-center py-8 text-fg-secondary gap-2">
+            <div role="status" className="flex items-center justify-center py-8 text-fg-secondary gap-2">
               <Loader2 className="size-5 animate-spin text-primary" />
-              <span className="text-sm">Загрузка информации о покупках...</span>
+              <span className="text-sm">Загрузка информации о покупках…</span>
             </div>
           )}
 
           {error && (
-            <div className="flex items-center gap-2 rounded-xl border border-danger/30 bg-danger-soft p-3 text-xs font-medium text-danger">
+            <div role="alert" className="flex items-center gap-2 rounded-xl border border-danger/30 bg-danger-soft p-3 text-xs font-medium text-danger">
               <AlertCircle className="size-4 shrink-0" />
               <span>{error}</span>
             </div>
@@ -430,8 +463,8 @@ export const LeadDetailModal: React.FC<LeadDetailModalProps> = ({
                       >
                         {/* Top: Name & Price & Status */}
                         <div className="flex flex-wrap items-center justify-between gap-2">
-                          <div className="flex items-center gap-2 min-w-0">
-                            <h4 className="text-sm font-bold text-foreground truncate">
+                          <div className="flex min-w-0 flex-wrap items-center gap-2">
+                            <h4 className="min-w-0 break-words text-sm font-bold text-foreground">
                               {p.name}
                             </h4>
                             <span className="inline-flex items-center rounded-md bg-muted px-2 py-0.5 text-[11px] font-medium text-fg-secondary">
@@ -461,7 +494,7 @@ export const LeadDetailModal: React.FC<LeadDetailModalProps> = ({
                         <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-fg-secondary">
                           <span className="flex items-center gap-1">
                             <Calendar size={12} className="text-fg-tertiary" />
-                            {formatDate(p.paidAt || p.createdAt)}
+                            Оплата: {formatDate(p.paidAt || p.createdAt)}
                           </span>
                           {p.provider && (
                             <span className="capitalize text-fg-tertiary">
@@ -471,13 +504,35 @@ export const LeadDetailModal: React.FC<LeadDetailModalProps> = ({
                           {isSub && (
                             <span
                               className={`font-medium ${
-                                hasAutoRenew ? 'text-success' : 'text-fg-tertiary line-through'
+                                !terminated && hasAutoRenew ? 'text-success' : 'text-fg-secondary'
                               }`}
                             >
                               {terminated ? 'Подписка прекращена' : hasAutoRenew ? '✓ Автосписание активно' : 'Автосписание выключено'}
                             </span>
                           )}
                         </div>
+
+                        {/* Grants info if revoked or active */}
+                        {p.grants && p.grants.length > 0 && (
+                          <div className="mt-2 flex flex-wrap items-center gap-2">
+                            {p.grants.map((g) => (
+                              <span
+                                key={g.id}
+                                className={`inline-flex max-w-full flex-wrap items-center gap-1 rounded px-2 py-1 text-xs ${
+                                  g.status === 'revoked' || g.status === 'revoking'
+                                    ? 'bg-danger-soft text-danger'
+                                    : 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400'
+                                }`}
+                              >
+                                <ShieldCheck size={11} />
+                                Чат ID {g.chatId}: {g.status === 'revoking' ? 'Отзыв не подтверждён' : g.status === 'revoked' ? 'Доступ отозван' : 'Доступ активен'}
+                                {g.expiresAt && g.status !== 'revoked' && g.status !== 'revoking' && (
+                                  <span className="whitespace-normal">· до {formatDate(g.expiresAt)}</span>
+                                )}
+                              </span>
+                            ))}
+                          </div>
+                        )}
 
                         {/* Deliverables summary */}
                         {p.deliverables && p.deliverables.length > 0 && (
@@ -500,83 +555,69 @@ export const LeadDetailModal: React.FC<LeadDetailModalProps> = ({
                           </div>
                         )}
 
-                        {/* Grants info if revoked or active */}
-                        {p.grants && p.grants.length > 0 && (
-                          <div className="mt-2 flex flex-wrap items-center gap-2">
-                            {p.grants.map((g) => (
-                              <span
-                                key={g.id}
-                                className={`inline-flex items-center gap-1 text-[10px] px-2 py-0.5 rounded ${
-                                  g.status === 'revoked' || g.status === 'revoking'
-                                    ? 'bg-danger-soft text-danger'
-                                    : 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400'
-                                }`}
-                              >
-                                <ShieldCheck size={11} />
-                                Чат ID {g.chatId}: {g.status === 'revoking' ? 'Отзыв не подтверждён' : g.status === 'revoked' ? 'Доступ отозван' : 'Доступ активен'}
-                              </span>
-                            ))}
-                          </div>
-                        )}
-
-                        {/* Subscription actions */}
-                        {isSucceeded && (
-                          <div className="mt-3.5 pt-2.5 border-t border-border flex flex-wrap items-center justify-end gap-2">
-                            {/* Cancel auto-renew if subscription is active */}
-                            {hasAutoRenew && (
-                              <button
-                                type="button"
-                                disabled={cancellingPaymentId === p.id}
-                                onClick={() => handleCancelSubscription(p)}
-                                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-border text-xs font-semibold text-fg-secondary hover:text-foreground hover:bg-muted transition-colors disabled:opacity-50"
-                              >
-                                {cancellingPaymentId === p.id ? (
-                                  <Loader2 size={12} className="animate-spin" />
-                                ) : (
-                                  <RotateCcw size={12} />
+                        {(p.canHidePurchase || (isSucceeded && (hasAutoRenew || (isSub && !terminated) || (isSub && revokePending) || p.provider === 'yookassa'))) && (
+                          <details className="group mt-3 border-t border-border pt-1.5">
+                            <summary className="flex min-h-11 cursor-pointer list-none items-center justify-between gap-2 rounded-lg px-2 text-sm font-semibold text-fg-secondary hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-primary [&::-webkit-details-marker]:hidden">
+                              Действия с покупкой
+                              <ChevronDown aria-hidden="true" size={16} className="group-open:rotate-180" />
+                            </summary>
+                            {isSucceeded && (
+                              <div className="flex flex-wrap gap-2 pt-2">
+                                {/* Cancel auto-renew if subscription is active */}
+                                {hasAutoRenew && (
+                                  <button
+                                    type="button"
+                                    disabled={cancellingPaymentId === p.id}
+                                    onClick={() => handleCancelSubscription(p)}
+                                    className="inline-flex items-center gap-1.5 min-h-11 px-3 py-2 rounded-lg border border-border text-xs font-semibold text-fg-secondary hover:text-foreground hover:bg-muted transition-colors disabled:opacity-50 focus-visible:ring-2 focus-visible:ring-primary"
+                                  >
+                                    {cancellingPaymentId === p.id ? (
+                                      <Loader2 size={12} className="animate-spin" />
+                                    ) : (
+                                      <RotateCcw size={12} />
+                                    )}
+                                    Отменить автосписание
+                                  </button>
                                 )}
-                                Отменить автосписание
-                              </button>
-                            )}
-                            {isSub && !terminated && !hasAutoRenew && p.canResumeAutoRenew && (
-                              <button type="button" disabled={cancellingPaymentId !== null}
-                                onClick={() => manageSubscription(p, 'resume')}
-                                className="rounded-lg border border-border px-3 py-1.5 text-xs font-semibold hover:bg-muted disabled:opacity-50">
-                                Возобновить автопродление
-                              </button>
-                            )}
-                            {isSub && (!terminated || revokePending) && (
-                              <button type="button" disabled={cancellingPaymentId !== null}
-                                onClick={() => manageSubscription(p, 'terminate')}
-                                className="rounded-lg border border-danger/30 px-3 py-1.5 text-xs font-semibold text-danger hover:bg-danger-soft disabled:opacity-50">
-                                {revokePending ? 'Повторить отзыв доступа' : 'Прекратить без возврата'}
-                              </button>
-                            )}
-                            {p.provider === 'yookassa' && (
-                              <button
-                                type="button"
-                                disabled={refundingPaymentId === p.id}
-                                onClick={() => handleRefund(p)}
-                                className="inline-flex items-center gap-1.5 rounded-lg border border-danger/30 px-3 py-1.5 text-xs font-semibold text-danger transition-colors hover:bg-danger-soft disabled:opacity-50"
-                              >
-                                {refundingPaymentId === p.id ? (
-                                  <Loader2 size={12} className="animate-spin" />
-                                ) : (
-                                  <RotateCcw size={12} />
+                                {isSub && !terminated && !hasAutoRenew && p.canResumeAutoRenew && (
+                                  <button type="button" disabled={cancellingPaymentId !== null}
+                                    onClick={() => manageSubscription(p, 'resume')}
+                                    className="rounded-lg border border-border min-h-11 px-3 py-2 text-xs font-semibold hover:bg-muted disabled:opacity-50 focus-visible:ring-2 focus-visible:ring-primary">
+                                    Возобновить автопродление
+                                  </button>
                                 )}
-                                Вернуть деньги
+                                {isSub && (!terminated || revokePending) && (
+                                  <button type="button" disabled={cancellingPaymentId !== null}
+                                    onClick={() => manageSubscription(p, 'terminate')}
+                                    className="rounded-lg border border-danger/30 min-h-11 px-3 py-2 text-xs font-semibold text-danger hover:bg-danger-soft disabled:opacity-50 focus-visible:ring-2 focus-visible:ring-primary">
+                                    {revokePending ? 'Повторить отзыв доступа' : 'Прекратить без возврата'}
+                                  </button>
+                                )}
+                                {p.provider === 'yookassa' && (
+                                  <button
+                                    type="button"
+                                    disabled={refundingPaymentId === p.id}
+                                    onClick={() => handleRefund(p)}
+                                    className="inline-flex items-center gap-1.5 rounded-lg border border-danger/30 min-h-11 px-3 py-2 text-xs font-semibold text-danger transition-colors hover:bg-danger-soft disabled:opacity-50 focus-visible:ring-2 focus-visible:ring-primary"
+                                  >
+                                    {refundingPaymentId === p.id ? (
+                                      <Loader2 size={12} className="animate-spin" />
+                                    ) : (
+                                      <RotateCcw size={12} />
+                                    )}
+                                    Вернуть деньги
+                                  </button>
+                                )}
+                              </div>
+                            )}
+                            {p.canHidePurchase && (
+                              <button type="button" disabled={cancellingPaymentId !== null}
+                                onClick={() => manageSubscription(p, 'hide')}
+                                className="rounded-lg min-h-11 px-3 py-2 text-xs font-semibold text-fg-secondary hover:bg-muted disabled:opacity-50 focus-visible:ring-2 focus-visible:ring-primary">
+                                Скрыть из истории
                               </button>
                             )}
-                          </div>
-                        )}
-                        {p.canHidePurchase && (
-                          <div className="mt-2 flex justify-end">
-                            <button type="button" disabled={cancellingPaymentId !== null}
-                              onClick={() => manageSubscription(p, 'hide')}
-                              className="rounded-lg px-3 py-1.5 text-xs font-semibold text-fg-secondary hover:bg-muted disabled:opacity-50">
-                              Скрыть из истории
-                            </button>
-                          </div>
+                          </details>
                         )}
                       </div>
                     );
@@ -587,16 +628,15 @@ export const LeadDetailModal: React.FC<LeadDetailModalProps> = ({
           )}
 
           {/* Section 2: Выставить счёт с выбором тарифов */}
-          <div className="space-y-3 pt-3 border-t border-border">
-            <div className="flex items-center justify-between">
-              <h3 className="text-sm font-bold uppercase tracking-wider text-fg-secondary flex items-center gap-1.5">
-                <ReceiptText size={15} className="text-primary" />
-                Выставить счёт клиенту
-              </h3>
-              <span className="text-xs text-fg-tertiary">
-                Бот отправит сообщение с оплатой в {platformLabel}
-              </span>
-            </div>
+          <details className="group space-y-3 border-t border-border pt-2">
+            <summary className="flex min-h-11 cursor-pointer list-none items-center gap-2 rounded-lg px-2 text-sm font-semibold focus-visible:ring-2 focus-visible:ring-primary [&::-webkit-details-marker]:hidden">
+              <ReceiptText aria-hidden="true" size={16} className="text-primary" />
+              Выставить счёт клиенту
+              <ChevronDown aria-hidden="true" size={16} className="ml-auto group-open:rotate-180" />
+            </summary>
+            <p className="text-xs text-fg-secondary">
+              Бот отправит сообщение с оплатой в {platformLabel}.
+            </p>
 
             {availableTariffs.length === 0 ? (
               <p className="text-xs text-fg-secondary rounded-xl bg-muted/40 p-3">
@@ -608,10 +648,12 @@ export const LeadDetailModal: React.FC<LeadDetailModalProps> = ({
                   {availableTariffs.map((t) => {
                     const isSelected = selectedTariffIds.includes(t.id);
                     return (
-                      <div
+                      <button
+                        type="button"
                         key={t.id}
+                        aria-pressed={isSelected}
                         onClick={() => toggleTariffSelect(t.id)}
-                        className={`flex items-center justify-between p-3 rounded-xl border cursor-pointer select-none transition-all ${
+                        className={`flex min-h-11 items-center justify-between rounded-xl border p-3 text-left transition-colors focus-visible:ring-2 focus-visible:ring-primary ${
                           isSelected
                             ? 'border-primary bg-primary-soft/30 shadow-2xs ring-1 ring-primary'
                             : 'border-border bg-card hover:border-border-strong hover:bg-muted/40'
@@ -639,12 +681,12 @@ export const LeadDetailModal: React.FC<LeadDetailModalProps> = ({
                         <div className="font-accent tabular-nums text-xs font-bold text-primary shrink-0">
                           {formatNumber(t.price)} ₽
                         </div>
-                      </div>
+                      </button>
                     );
                   })}
                 </div>
 
-                <div className="flex items-center justify-between pt-1">
+                <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
                   <div className="text-xs text-fg-secondary">
                     Выбрано: <strong>{selectedTariffIds.length}</strong>
                     {selectedTariffIds.length > 0 && (
@@ -657,12 +699,12 @@ export const LeadDetailModal: React.FC<LeadDetailModalProps> = ({
                     type="button"
                     disabled={selectedTariffIds.length === 0 || isSendingInvoice}
                     onClick={handleSendInvoice}
-                    className="inline-flex h-9 items-center gap-2 rounded-xl bg-primary px-4 text-xs font-semibold text-white shadow-xs transition-colors hover:bg-primary-hover disabled:opacity-40"
+                    className="inline-flex min-h-11 items-center gap-2 rounded-xl bg-primary px-4 text-xs font-semibold text-white shadow-xs transition-colors hover:bg-primary-hover disabled:opacity-40"
                   >
                     {isSendingInvoice ? (
                       <>
                         <Loader2 size={13} className="animate-spin" />
-                        Отправка...
+                        Отправка…
                       </>
                     ) : (
                       <>
@@ -674,7 +716,19 @@ export const LeadDetailModal: React.FC<LeadDetailModalProps> = ({
                 </div>
               </div>
             )}
-          </div>
+          </details>
+
+          {activeGrantsCount > 0 && (
+            <button
+              type="button"
+              disabled={isRestrictingAccess}
+              onClick={handleRestrictAccess}
+              className="inline-flex min-h-11 max-w-full items-center justify-start gap-2 rounded-xl border border-danger/30 px-3 py-2 text-xs font-semibold text-danger transition-colors hover:bg-danger-soft disabled:opacity-50"
+            >
+              {isRestrictingAccess ? <Loader2 size={14} className="animate-spin" /> : <ShieldOff size={14} />}
+              Ограничить доступ к закрытым чатам ({activeGrantsCount})
+            </button>
+          )}
         </div>
 
         {/* Footer */}
@@ -682,7 +736,7 @@ export const LeadDetailModal: React.FC<LeadDetailModalProps> = ({
           <button
             type="button"
             onClick={onClose}
-            className="h-9 rounded-xl px-4 text-xs font-semibold text-fg-secondary transition-colors hover:bg-muted"
+            className="min-h-11 rounded-xl px-4 text-xs font-semibold text-fg-secondary transition-colors hover:bg-muted"
           >
             Закрыть
           </button>
