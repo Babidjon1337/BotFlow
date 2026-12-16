@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from html import escape
 from typing import List
 
@@ -65,6 +65,10 @@ async def verify_chat_delivery(bot_config, chat_id: str, access_mode: str, http_
             chat.id,
         )
         raise ChatAccessError("Дайте боту право создавать пригласительные ссылки.")
+    if chat.type not in {"channel", "supergroup", "group"} or getattr(chat, "username", None) or getattr(chat, "active_usernames", None):
+        raise ChatAccessError("Для платного доступа выберите закрытый канал или группу.")
+    if not getattr(member, "can_restrict_members", False):
+        raise ChatAccessError("Дайте боту право ограничивать и удалять участников.")
     if access_mode == "read_only":
         if chat.type != "supergroup":
             raise ChatAccessError("Режим «Только чтение» доступен только для супергруппы.")
@@ -96,7 +100,10 @@ async def issue_paid_chat_invites_map(
     Returns a dict mapping str(chat_id) -> invite_link.
     """
     existing = await get_chat_access_grants_for_payment(payment.id)
-    chat_links: dict[str, str] = {str(g.chat_id): g.invite_link for g in existing}
+    existing_chat_ids = {str(g.chat_id) for g in existing}
+    chat_links: dict[str, str] = {
+        str(g.chat_id): g.invite_link for g in existing if g.status in ("issued", "active")
+    }
 
     deliverables = tariff.get("deliverables")
     if not deliverables and payment and getattr(payment, "tariff_id", None):
@@ -118,7 +125,7 @@ async def issue_paid_chat_invites_map(
         raw_data = str(tariff.get("actionData") or tariff.get("action_data") or "")
         chat_ids = _parse_chat_ids(raw_data)
 
-    pending_chat_ids = [cid for cid in chat_ids if cid not in chat_links]
+    pending_chat_ids = [cid for cid in chat_ids if cid not in existing_chat_ids]
     if not pending_chat_ids:
         return chat_links
 
@@ -143,12 +150,6 @@ async def issue_paid_chat_invites_map(
         try:
             chat = await verify_chat_delivery(bot_config, chat_id, chat_access_mode, http_session)
             link_title = f"Доступ {str(payment.id)[:8]}" if getattr(payment, "provider", "") == "free" else f"Оплата {str(payment.id)[:8]}"
-            invite = await bot.create_chat_invite_link(
-                chat_id=chat.id,
-                name=link_title,
-                member_limit=1,
-            )
-
             is_recurring = (
                 tariff.get("payment_type") == "recurring"
                 or tariff.get("paymentType") == "recurring"
@@ -192,6 +193,13 @@ async def issue_paid_chat_invites_map(
                 base_time = payment.paid_at or datetime.now(timezone.utc)
                 expires_at = base_time + compute_recurring_period_delta(period)
 
+            now = datetime.now(timezone.utc)
+            if expires_at and expires_at <= now:
+                raise ChatAccessError("Оплаченный период закончился.")
+            link_expiry = min(now + timedelta(minutes=30), expires_at) if expires_at else now + timedelta(minutes=30)
+            invite = await bot.create_chat_invite_link(
+                chat_id=chat.id, name=link_title, expire_date=link_expiry, creates_join_request=True,
+            )
             await create_chat_access_grant(
                 bot_id=bot_config.id,
                 lead_id=payment.lead_id,
@@ -288,6 +296,168 @@ async def apply_joined_member_access(*, bot, grant, user_id: int) -> None:
         logger.warning("Не удалось применить профиль доступа к чату %s: %s", grant.chat_id, exc)
 
 
+def _is_chat_member(member) -> bool:
+    status = getattr(member, "status", None)
+    if status == "restricted":
+        return bool(getattr(member, "is_member", False))
+    if status in {"member", "administrator", "creator"}:
+        return True
+    if status in {"left", "kicked"}:
+        return False
+    raise ChatAccessError("Telegram не подтвердил статус участника.")
+
+
+
+def _invite_already_removed(exc) -> bool:
+    message = str(exc).casefold()
+    return any(marker in message for marker in (
+        "invite_hash_expired", "invite_hash_revoked", "invite link is revoked",
+        "invite link has expired", "invite link was revoked",
+    ))
+
+
+async def refresh_telegram_subscription_invites(bot, *, bot_id: int, user_id: int, payment_id) -> list[str]:
+    """Reissue only unexpired grants owned by this buyer, never another chat or invoice."""
+    from aiogram.exceptions import TelegramBadRequest
+    from sqlalchemy import select
+    from database.models import ChatAccessGrant, ClientPayment, Lead, async_session
+
+    async with async_session() as session:
+        payment = await session.get(ClientPayment, payment_id, with_for_update=True)
+        if (
+            not payment or payment.bot_id != bot_id or payment.status != "succeeded"
+            or (payment.tariff_snapshot or {}).get("subscription_terminated_at")
+        ):
+            return []
+        lead = await session.get(Lead, payment.lead_id, with_for_update=True)
+        if not lead or lead.bot_id != bot_id or lead.telegram_id != user_id:
+            return []
+        grants = (await session.scalars(select(ChatAccessGrant).where(
+            ChatAccessGrant.client_payment_id == payment.id,
+            ChatAccessGrant.bot_id == bot_id,
+            ChatAccessGrant.lead_id == lead.id,
+            ChatAccessGrant.status.in_(("active", "issued")),
+        ).order_by(ChatAccessGrant.id).with_for_update())).all()
+        links = []
+        snapshot = payment.tariff_snapshot or {}
+        recurring = (snapshot.get("payment_type") or snapshot.get("paymentType")) in ("recurring", "subscription")
+        for grant in grants:
+            now = datetime.now(timezone.utc)
+            if (
+                grant.invite_link.startswith("max:")
+                or (grant.expires_at is not None and grant.expires_at <= now)
+                or (recurring and grant.expires_at is None)
+            ):
+                continue
+            invite_expiry = now + timedelta(minutes=30)
+            if grant.expires_at:
+                invite_expiry = min(invite_expiry, grant.expires_at)
+            chat_id = int(grant.chat_id)
+            if _is_chat_member(await bot.get_chat_member(chat_id=chat_id, user_id=user_id)):
+                continue
+            try:
+                if not await bot.revoke_chat_invite_link(chat_id=chat_id, invite_link=grant.invite_link):
+                    raise ChatAccessError("Не удалось отозвать старую ссылку Telegram.")
+            except TelegramBadRequest as exc:
+                if not _invite_already_removed(exc):
+                    raise
+            next_link = await bot.create_chat_invite_link(
+                chat_id=chat_id, name=f"Доступ {str(payment.id)[:8]}", creates_join_request=True,
+                expire_date=invite_expiry,
+            )
+            grant.invite_link = next_link.invite_link
+            grant.status = "issued"
+            grant.joined_at = None
+            # One chat can be refreshed even if Telegram denies another chat.
+            await session.flush()
+            links.append(next_link.invite_link)
+        if links:
+            await session.commit()
+        return links
+
+
+async def expire_telegram_chat_grant(bot, candidate) -> int | None:
+    """Re-check expiration/overlapping access and only record completed revocation."""
+    from aiogram.exceptions import TelegramBadRequest
+    from sqlalchemy import or_, select
+    from database.models import ChatAccessGrant, ClientPayment, Lead, async_session
+
+    async with async_session() as session:
+        # Keep the same lock order as confirmation/renewal and paid admission.
+        await session.get(ClientPayment, candidate.client_payment_id, with_for_update=True)
+        lead = await session.get(Lead, candidate.lead_id, with_for_update=True)
+        grant = await session.get(ChatAccessGrant, candidate.id, with_for_update=True)
+        now = datetime.now(timezone.utc)
+        if not grant or grant.status not in {"active", "issued", "revoking"}:
+            return None
+        if grant.status != "revoking" and (not grant.expires_at or grant.expires_at > now):
+            return None
+        if not lead:
+            raise ChatAccessError("Покупатель для отзыва доступа не найден.")
+        protected = await session.scalar(select(ChatAccessGrant.id).where(
+            ChatAccessGrant.id != grant.id,
+            ChatAccessGrant.bot_id == grant.bot_id,
+            ChatAccessGrant.lead_id == grant.lead_id,
+            ChatAccessGrant.chat_id == grant.chat_id,
+            ChatAccessGrant.status == "active",
+            or_(ChatAccessGrant.expires_at.is_(None), ChatAccessGrant.expires_at > now),
+        ).limit(1))
+        chat_id = int(grant.chat_id)
+        invite_error = None
+        try:
+            if not await bot.revoke_chat_invite_link(chat_id=chat_id, invite_link=grant.invite_link):
+                raise ChatAccessError("Telegram не подтвердил отзыв приглашения.")
+        except TelegramBadRequest as exc:
+            if not _invite_already_removed(exc):
+                invite_error = exc
+        except Exception as exc:
+            invite_error = exc
+        # A link failure does not delay revoking existing membership; record
+        # success only after both parts are settled, so the link is retried.
+        removed = False
+        if not protected and grant.status != "issued":
+            member = await bot.get_chat_member(chat_id=chat_id, user_id=lead.telegram_id)
+            if _is_chat_member(member):
+                if not await bot.ban_chat_member(
+                    chat_id=chat_id, user_id=lead.telegram_id, until_date=timedelta(seconds=90),
+                ):
+                    raise ChatAccessError("Telegram не подтвердил удаление участника.")
+                member = await bot.get_chat_member(chat_id=chat_id, user_id=lead.telegram_id)
+                if _is_chat_member(member):
+                    raise ChatAccessError("Telegram всё ещё показывает участника в чате.")
+                removed = True
+        if invite_error:
+            raise ChatAccessError("Не подтверждён отзыв приглашения Telegram.") from invite_error
+        grant.status = "revoked" if grant.status == "revoking" else "expired"
+        await session.commit()
+        return lead.telegram_id if removed else None
+
+
+
+
+async def revoke_telegram_chat_grants(token_enc, grants, http_session):
+    if not grants:
+        return 0, 0
+    if not token_enc:
+        return 0, len(grants)
+    try:
+        bot = Bot(token=crypto.decrypt(token_enc), session=http_session)
+    except Exception:
+        return 0, len(grants)
+    removed = pending = 0
+    try:
+        for grant in grants:
+            try:
+                removed += int(await expire_telegram_chat_grant(bot, grant) is not None)
+            except Exception:
+                pending += 1
+                logger.warning("Отзыв Telegram будет повторён: grant_id=%s", grant.id)
+    finally:
+        if http_session is None:
+            await bot.session.close()
+    return removed, pending
+
+
 def chat_delivery_success_text(tariff: dict, invite_link: str) -> str:
     """Single-link backward-compatible variant."""
     return chat_delivery_success_text_multi(tariff, [invite_link])
@@ -297,14 +467,14 @@ def chat_delivery_success_text_multi(tariff: dict, invite_links: List[str]) -> s
     title = escape(str(tariff.get("name", "Тариф")))
     if len(invite_links) == 1:
         link_block = f'<a href="{escape(invite_links[0], quote=True)}">Вступить в закрытый чат</a>'
-        note = "Ссылка персональная и сработает только для одного вступления."
+        note = "Откройте ссылку и отправьте заявку с того же аккаунта, которым оплатили доступ. Ссылка действует до 30 минут."
     else:
         lines = "".join(
             f'<a href="{escape(lnk, quote=True)}">Вступить в чат {i + 1}</a>\n'
             for i, lnk in enumerate(invite_links)
         )
         link_block = lines.rstrip()
-        note = "Ссылки персональные и каждая сработает только один раз."
+        note = "Отправьте заявки с того же аккаунта, которым оплатили доступ. Ссылки действуют до 30 минут."
     return (
         f"✅ <b>Оплата получена!</b>\n\n"
         f"Доступ к «{title}» активирован.\n"

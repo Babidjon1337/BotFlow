@@ -128,7 +128,7 @@ async def revoke_max_grant(grant):
         lead = await _lock_lead(session, grant.bot_id, grant.lead_id)
         current = await session.get(ChatAccessGrant, grant.id, with_for_update=True)
         now = datetime.now(timezone.utc)
-        if not current or current.status == "revoked":
+        if not current or current.status in {"revoked", "expired"}:
             return False
         if current.status != "revoking" and (not current.expires_at or current.expires_at > now):
             return False
@@ -145,7 +145,7 @@ async def revoke_max_grant(grant):
             if await api.is_member(chat, lead.telegram_id):
                 raise ValueError("MAX пока не подтвердил удаление участника.")
             removed = True
-        current.status = "revoked"
+        current.status = "revoked" if current.status == "revoking" else "expired"
         await session.commit()
         return removed
 

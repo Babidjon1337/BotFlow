@@ -51,6 +51,8 @@ class VerifiedPayment:
     payment_method_saved: bool = False
     subscription_id: uuid.UUID | None = None
     attempt_id: uuid.UUID | None = None
+    recurring_order_key: str | None = None
+    recurring_status: str = "succeeded"
 
 
 def _get_credentials(bot_config: Any) -> dict[str, Any]:
@@ -422,7 +424,8 @@ async def _verify_yookassa(
 ) -> VerifiedPayment:
     payment = payload.get("object")
     payment_id = payment.get("id") if isinstance(payment, Mapping) else None
-    if payload.get("event") != "payment.succeeded" or not payment_id:
+    event = payload.get("event")
+    if event not in ("payment.succeeded", "payment.canceled") or not payment_id:
         raise PaymentWebhookError("Unexpected YooKassa notification")
 
     shop_id = credentials.get("shop_id") or credentials.get("shopId")
@@ -452,10 +455,11 @@ async def _verify_yookassa(
     except (KeyError, TypeError, ValueError, json.JSONDecodeError) as exc:
         raise PaymentWebhookError("YooKassa payment data is invalid") from exc
 
+    expected_status = "canceled" if event == "payment.canceled" else "succeeded"
     if (
         verified_payment.get("id") != payment_id
-        or verified_payment.get("status") != "succeeded"
-        or verified_payment.get("paid") is not True
+        or verified_payment.get("status") != expected_status
+        or verified_payment.get("paid") is not (expected_status == "succeeded")
     ):
         raise PaymentWebhookError("YooKassa payment is not successful")
 
@@ -480,7 +484,10 @@ async def _verify_yookassa(
             currency=currency,
             subscription_id=subscription_id,
             attempt_id=attempt_id,
+            recurring_status=expected_status,
         )
+    if expected_status != "succeeded":
+        raise PaymentWebhookError("YooKassa checkout payment is not successful")
 
     try:
         telegram_id = int(metadata["telegram_id"])
@@ -623,6 +630,15 @@ def _verify_prodamus(
     if not is_valid:
         raise PaymentWebhookError("Prodamus signature is invalid")
 
+    recurring_order_key = next(
+        (str(key) for key in (
+            _value(parsed_payload, "order_num"),
+            _value(payload, "order_num") if isinstance(payload, Mapping) else None,
+            _value(raw_data, "order_num") if raw_data else None,
+        ) if key and str(key).startswith(("rec_", "rec_man_")) and len(str(key)) <= 64),
+        None,
+    )
+
     # Look for client payment UUID in order_num (where we pass client_payment.id), order_id, or subscription fields
     client_payment_uuid: uuid.UUID | None = None
     for candidate in (
@@ -711,6 +727,7 @@ def _verify_prodamus(
                 amount,
                 "RUB",
                 customer_email=prod_email,
+                recurring_order_key=recurring_order_key,
             )
         except (ValueError, InvalidOperation) as exc:
             raise PaymentWebhookError("Prodamus payment metadata is invalid") from exc

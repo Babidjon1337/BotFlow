@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react';
+import { useEffect, useRef, type ReactNode } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
 import { BOT_VIEWS } from '../../routes';
 import type { AccountTab, AppRoute, BotView } from '../../routes';
@@ -54,6 +54,19 @@ export function AppShell({
   isFirstEntry = false,
   children,
 }: AppShellProps) {
+  const botNavRef = useRef<HTMLElement>(null);
+  const activeBotView = route.level === 'bot' ? route.view : undefined;
+  useEffect(() => {
+    const nav = botNavRef.current;
+    const active = nav?.querySelector('[aria-current="page"]');
+    if (!nav || !active) return;
+    const bounds = nav.getBoundingClientRect();
+    const selected = active.getBoundingClientRect();
+    if (selected.left < bounds.left + 8 || selected.right > bounds.right - 8) {
+      nav.scrollBy({ left: selected.left + selected.width / 2 - bounds.left - bounds.width / 2, behavior: 'instant' });
+    }
+  }, [activeBotView]);
+
   return (
     <div className="flex h-full w-full overflow-hidden bg-background text-foreground">
       {!isFirstEntry && (
@@ -81,7 +94,8 @@ export function AppShell({
         {route.level === 'bot' && (
           <nav
             aria-label="Разделы бота"
-            className="flex min-w-0 shrink-0 items-center gap-1.5 overflow-x-auto scrollbar-none border-b border-border bg-card px-3 py-2 lg:px-8"
+            ref={botNavRef}
+            className="flex min-w-0 shrink-0 items-center gap-1.5 overflow-x-auto [scrollbar-width:thin] border-b border-border bg-card px-3 py-2 lg:px-8"
           >
             {BOT_VIEWS.map(view => {
               const active = route.view === view.id;

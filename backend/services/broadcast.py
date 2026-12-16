@@ -152,8 +152,9 @@ async def _deliver_media_then_text(
 def _tariff_button_label(tariff: dict) -> str:
     """Подпись кнопки тарифа: «Название — цена ₽»."""
     name = str(tariff.get("name") or "Тариф").strip()[:48]
-    price = str(tariff.get("price") or "").strip()
-    return f"{name} — {price} ₽" if price else name
+    price = tariff.get("price")
+    label = str(price).strip() if price is not None else ""
+    return f"{name} — {label} ₽" if label else name
 
 
 def _selected_broadcast_tariffs(broadcast, bot_config) -> list[dict]:
@@ -170,6 +171,31 @@ def _selected_broadcast_tariffs(broadcast, bot_config) -> list[dict]:
             tariffs.extend(t for t in (node.get("tariffs") or []) if isinstance(t, dict))
     by_id = {str(t.get("id")): t for t in tariffs}
     return [by_id[i] for i in tariff_ids if i in by_id]
+
+
+def _max_broadcast_text(broadcast) -> str:
+    # New MAX broadcasts are plain text. Legacy ones were stored as Telegram HTML.
+    if broadcast.platform == "max":
+        return broadcast.text
+    from services.max_dialog import _plain_text
+
+    return _plain_text(broadcast.text)
+
+
+def _max_broadcast_keyboard(broadcast, bot_config) -> list[list[dict]]:
+    from services.max_dialog import _callback, _http_url, _link
+
+    button = broadcast.button or {}
+    if button.get("type") == "consult" and _http_url(button.get("url")):
+        return [[_link(button.get("text") or "Написать автору", button["url"])]]
+    if button.get("type") != "tariffs":
+        return []
+    # Never substitute the entire catalog when a selected tariff was removed.
+    return [
+        [_callback(_tariff_button_label(t), f"tariff:{t['id']}")]
+        for t in _selected_broadcast_tariffs(broadcast, bot_config)
+        if t.get("isActive", t.get("is_active", True)) is not False
+    ]
 
 
 async def _broadcast_keyboard(broadcast, bot_config) -> InlineKeyboardMarkup | None:
@@ -311,19 +337,9 @@ async def run_broadcast_sending(broadcast_id: UUID, bot_session: AiohttpSession 
 
     if is_max:
         from services.max_access import max_client
-        from services.max_dialog import _plain_text
         bot = await max_client(bot_config.id)
-        text = _plain_text(broadcast.text)
-        from services.max_dialog import _callback, _http_url, _link
-        keyboard = []
-        button = broadcast.button or {}
-        if button.get("type") == "consult" and _http_url(button.get("url")):
-            keyboard = [[_link(button.get("text") or "Написать автору", button["url"])]]
-        elif button.get("type") == "tariffs":
-            keyboard = [
-                [_callback(_tariff_button_label(t), f"tariff:{t['id']}")]
-                for t in _selected_broadcast_tariffs(broadcast, bot_config)
-            ] or [[_callback("Выбрать тариф", "tariffs")]]
+        text = _max_broadcast_text(broadcast)
+        keyboard = _max_broadcast_keyboard(broadcast, bot_config)
         media_assets = []
     else:
         token = crypto.decrypt(bot_config.bot_token_enc)

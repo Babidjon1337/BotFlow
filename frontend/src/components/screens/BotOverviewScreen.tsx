@@ -75,7 +75,8 @@ function LaunchChecklist({
   onPublish: () => Promise<void>;
 }) {
   const [publishing, setPublishing] = useState(false);
-  const platformDone = Boolean(bot.username && bot.username !== '@unknown');
+  const botUsername = bot.username?.replace(/^@/, '').trim();
+  const platformDone = Boolean(botUsername && botUsername.toLowerCase() !== 'unknown');
   const platformLabel = platformDone ? (bot.platform === 'max' ? 'MAX' : 'Telegram') : 'Мессенджер';
   const paymentDone = Boolean(bot.hasPaymentCredentials);
   const publishReady = Boolean(bot.funnelComplete && platformDone && bot.status !== 'active');
@@ -362,7 +363,7 @@ function LaunchChecklist({
                   </div>
                 </div>
                 <div className="mt-3 flex items-center justify-between border-t border-border/60 pt-2.5 text-micro text-fg-secondary">
-                  <span className="truncate">Связка через @BotFather</span>
+                  <span className="truncate">{bot.platform === 'max' ? 'Подключение через платформу MAX' : 'Связка через @BotFather'}</span>
                   <ArrowRight className="size-3.5 shrink-0 transition-transform group-hover:translate-x-0.5" />
                 </div>
               </button>

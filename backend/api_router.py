@@ -189,6 +189,7 @@ CLIENT_BOT_ALLOWED_UPDATES = [
     "callback_query",
     "channel_post",
     "chat_member",
+    "chat_join_request",
     "my_chat_member",
 ]
 
@@ -225,6 +226,7 @@ async def _readiness_for_bot(bot) -> tuple[bool, list[str]]:
         has_payment_credentials=bool(bot.payment_creds_enc),
         connected_chat_ids={chat.chat_id for chat in connected_chats},
         bot_tariffs=bot_tariffs,
+        platform=getattr(bot, "platform", "telegram"),
     )
     return readiness.is_ready, list(readiness.reasons)
 
@@ -2411,6 +2413,7 @@ async def save_bot_funnel_endpoint(
         has_payment_credentials=bool(bot.payment_creds_enc),
         connected_chat_ids={chat.chat_id for chat in connected_chats},
         bot_tariffs=bot_tariffs,
+        platform=getattr(bot, "platform", "telegram"),
     )
     # The old flag is accepted for API compatibility but is no longer trusted.
     saved_bot = await update_bot_funnel(bot_id, schema_to_save, readiness.is_ready)
@@ -4126,12 +4129,12 @@ async def refund_client_payment_endpoint(
         grants_to_kick = list(
             await session.scalars(
                 select(ChatAccessGrant)
-                .where(ChatAccessGrant.client_payment_id == payment.id)
+                .where(ChatAccessGrant.client_payment_id == payment.id, ChatAccessGrant.status != "revoked")
                 .with_for_update(of=ChatAccessGrant)
             )
         )
         for grant in grants_to_kick:
-            grant.status = "revoking" if getattr(bot, "platform", None) == "max" else "revoked"
+            grant.status = "revoking"
 
         lead = await session.scalar(
             select(Lead)
@@ -4169,30 +4172,15 @@ async def refund_client_payment_endpoint(
     if getattr(bot, "platform", None) == "max":
         from services.max_access import revoke_max_grants
         kicked, pending = await revoke_max_grants(grants_to_kick)
-    elif grants_to_kick and bot_token_enc and lead_telegram_id:
-        try:
-            from aiogram import Bot
-
-            telegram_bot = Bot(
-                token=crypto.decrypt(bot_token_enc),
-                session=request.app.state.session,
-            )
-            for grant in grants_to_kick:
-                try:
-                    await telegram_bot.ban_chat_member(
-                        chat_id=int(grant.chat_id),
-                        user_id=lead_telegram_id,
-                        until_date=timedelta(seconds=60),
-                    )
-                    kicked += 1
-                except Exception as exc:
-                    logger.warning("Telegram kick on YooKassa refund error: %s", exc)
-        except Exception as exc:
-            logger.warning("Telegram bot on YooKassa refund error: %s", exc)
+    else:
+        from services.chat_access import revoke_telegram_chat_grants
+        kicked, pending = await revoke_telegram_chat_grants(
+            bot_token_enc, grants_to_kick, getattr(request.app.state, "session", None),
+        )
 
     return {
         "status": "partial" if pending else "ok",
-        "message": "Возврат подтверждён. Повторяем отзыв доступа в MAX." if pending else "ЮKassa подтвердила возврат. Подписка и доступ отменены.",
+        "message": "Возврат подтверждён. Повторяем отзыв доступа в мессенджере." if pending else "ЮKassa подтвердила возврат. Подписка и доступ отменены.",
         "providerRefundId": refund.provider_refund_id,
         "removedFromChats": kicked,
     }
@@ -4233,35 +4221,22 @@ async def revoke_lead_access_endpoint(bot_id: int, lead_id: int, request: Reques
                 )
             )
         for grant in grants:
-            grant.status = "revoking" if getattr(bot, "platform", None) == "max" else "revoked"
+            grant.status = "revoking"
         await session.commit()
 
     kicked = pending = 0
     if getattr(bot, "platform", None) == "max":
         from services.max_access import revoke_max_grants
         kicked, pending = await revoke_max_grants(grants)
-    elif grants and bot.bot_token_enc and lead.telegram_id:
-        try:
-            from aiogram import Bot
-
-            token = crypto.decrypt(bot.bot_token_enc)
-            tg_bot = Bot(token=token, session=request.app.state.session)
-            for grant in grants:
-                try:
-                    await tg_bot.ban_chat_member(
-                        chat_id=int(grant.chat_id),
-                        user_id=lead.telegram_id,
-                        until_date=timedelta(seconds=60),
-                    )
-                    kicked += 1
-                except Exception as exc:
-                    logger.warning("Telegram kick on access revoke error: %s", exc)
-        except Exception as exc:
-            logger.warning("Telegram bot on access revoke error: %s", exc)
+    else:
+        from services.chat_access import revoke_telegram_chat_grants
+        kicked, pending = await revoke_telegram_chat_grants(
+            bot.bot_token_enc, grants, getattr(request.app.state, "session", None),
+        )
 
     return {
         "status": "partial" if pending else "ok",
-        "message": "Повторяем отзыв доступа в MAX." if pending else "Доступ клиента отозван",
+        "message": "Повторяем отзыв доступа в мессенджере." if pending else "Доступ клиента отозван",
         "revokedGrants": len(grants),
         "removedFromChats": kicked,
     }

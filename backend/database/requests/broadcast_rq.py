@@ -24,7 +24,7 @@ def audience_condition(audience: str):
     if audience == "paid":
         return Lead.has_purchased.is_(True)
     if audience == "unpaid":
-        return Lead.has_purchased.is_(False)
+        return Lead.has_purchased.is_not(True)
     return None
 
 
@@ -149,7 +149,7 @@ async def create_broadcast(
     if not cleaned and not media_asset_ids:
         raise ValueError("Текст рассылки пуст")
     if len(cleaned) > 4096:
-        raise ValueError("Текст длиннее лимита Telegram в 4096 символов")
+        raise ValueError("Текст рассылки должен быть не длиннее 4096 символов")
     scheduled_at = normalize_scheduled_at(scheduled_at)
 
     asset_ids = [str(a) for a in (media_asset_ids or [])]
@@ -165,7 +165,12 @@ async def create_broadcast(
     button_data = normalize_broadcast_button(button)
 
     async with async_session() as session:
-        await session.get(BotConfig, bot_id, with_for_update=True)
+        bot = await session.get(BotConfig, bot_id, with_for_update=True)
+        if bot is None:
+            raise ValueError("Бот не найден")
+        platform = "max" if bot.platform == "max" else "telegram"
+        if platform == "max" and asset_ids:
+            raise ValueError("Рассылки MAX пока поддерживают только текст и кнопки")
         leads_query = select(Lead).where(
             Lead.bot_id == bot_id, Lead.is_archived.is_(False)
         )
@@ -194,7 +199,7 @@ async def create_broadcast(
             status="scheduled" if scheduled_at else "queued",
             audience=audience,
             text=cleaned,
-            platform="telegram",
+            platform=platform,
             total_recipients=len(leads),
             scheduled_at=scheduled_at,
             media_asset_ids=asset_ids,

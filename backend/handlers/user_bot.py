@@ -6,6 +6,7 @@ from aiogram import Router, F
 from aiogram.types import (
     Message,
     CallbackQuery,
+    ChatJoinRequest,
     ChatMemberUpdated,
     InlineKeyboardMarkup,
     InlineKeyboardButton,
@@ -33,12 +34,12 @@ from services.funnel_message import send_funnel_node_message, to_telegram_html
 from services.manager_link import build_manager_deep_link
 from database.requests.client_payment_rq import create_client_payment
 from database.requests.client_payment_rq import get_client_payment, list_invoice_batch
-from database.requests.chat_access_rq import activate_chat_access_grant
+from database.requests.chat_access_rq import activate_chat_access_grant, process_paid_chat_join_request
 from database.requests.connected_chat_rq import (
     upsert_connected_chat,
     delete_connected_chat,
 )
-from services.chat_access import apply_joined_member_access
+from services.chat_access import apply_joined_member_access, refresh_telegram_subscription_invites
 
 user_bot_router = Router()
 user_bot_router.message.filter(F.bot.id != MAIN_BOT_TG_ID)
@@ -98,6 +99,70 @@ async def on_my_chat_member_update(event: ChatMemberUpdated):
                     logger.warning("Не удалось отправить уведомление о подключении чата: %s", e)
 
 
+
+
+
+@user_bot_router.callback_query(F.data.startswith("refresh_chat:"))
+async def refresh_paid_chat_access(callback: CallbackQuery):
+    try:
+        payment_id = UUID(callback.data.partition(":")[2])
+    except ValueError:
+        await callback.answer("Некорректная подписка.", show_alert=True)
+        return
+    bot_config = await get_bot_by_tg_id(callback.bot.id)
+    if not bot_config:
+        await callback.answer("Бот не подключён.", show_alert=True)
+        return
+    try:
+        links = await refresh_telegram_subscription_invites(
+            callback.bot, bot_id=bot_config.id, user_id=callback.from_user.id, payment_id=payment_id,
+        )
+    except Exception:
+        logger.warning("Не удалось обновить ссылку для подписки: payment_id=%s", payment_id)
+        await callback.answer("Не удалось обновить приглашение. Повторите позже.", show_alert=True)
+        return
+    if not links:
+        await callback.answer("Нет доступного приглашения: проверьте оплату, срок доступа и участие в чате.", show_alert=True)
+        return
+    await callback.answer()
+    text = "Отправьте заявку с этого аккаунта. Ссылка действует до 30 минут.\n\n"
+    text += "\n".join(
+        f'<a href="{escape(link, quote=True)}">Вступить в чат {index}</a>'
+        for index, link in enumerate(links, 1)
+    )
+    await callback.bot.send_message(callback.from_user.id, text, parse_mode="HTML", protect_content=True)
+
+
+@user_bot_router.chat_join_request()
+async def approve_paid_chat_access(event: ChatJoinRequest):
+    invite = event.invite_link
+    if not invite or not invite.creates_join_request:
+        return
+    bot_config = await get_bot_by_tg_id(event.bot.id)
+    if not bot_config:
+        return
+
+    async def approve():
+        if not await event.bot.approve_chat_join_request(event.chat.id, event.from_user.id):
+            raise RuntimeError("Telegram не подтвердил одобрение заявки.")
+
+    known, grant = await process_paid_chat_join_request(
+        bot_id=bot_config.id, chat_id=event.chat.id, invite_link=invite.invite_link,
+        user_id=event.from_user.id, approve=approve,
+    )
+    if not known:
+        return
+    if not grant:
+        try:
+            await event.bot.decline_chat_join_request(event.chat.id, event.from_user.id)
+        except TelegramBadRequest:
+            logger.info("Заявка на вступление уже не ожидает решения: chat_id=%s", event.chat.id)
+        return
+    try:
+        await event.bot.revoke_chat_invite_link(event.chat.id, invite.invite_link)
+    except Exception:
+        logger.warning("Не удалось сразу отозвать ссылку после вступления: grant_id=%s", grant.id)
+    await apply_joined_member_access(bot=event.bot, grant=grant, user_id=event.from_user.id)
 
 
 @user_bot_router.chat_member()
@@ -1604,6 +1669,13 @@ async def _get_lead_active_subscription_cards(
 
     active_cards = []
     seen_tariffs = set()
+    originals = [p for p in all_subs if not (p.tariff_snapshot or {}).get("is_recurring_renewal")]
+    by_id = {str(p.id): p for p in originals}
+    latest_by_tariff = {}
+    for original in originals:
+        key = original.tariff_id or (original.tariff_snapshot or {}).get("id")
+        if key:
+            latest_by_tariff.setdefault(key, original)
 
     for p in all_subs:
         if (p.tariff_snapshot or {}).get("subscription_terminated_at"):
@@ -1640,7 +1712,20 @@ async def _get_lead_active_subscription_cards(
         if tariff_id:
             seen_tariffs.add(tariff_id)
 
-        active_cards.append((p, grant, expires_at))
+        management_payment = p
+        snapshot = p.tariff_snapshot or {}
+        if snapshot.get("is_recurring_renewal"):
+            management_payment = (by_id.get(str(snapshot.get("initial_subscription_payment_id")))
+                                  or latest_by_tariff.get(tariff_id))
+            if management_payment is None:
+                continue
+            if (management_payment.tariff_snapshot or {}).get("subscription_terminated_at"):
+                continue
+            management_grant = await get_chat_access_grant_for_payment(management_payment.id)
+            if management_grant and management_grant.expires_at:
+                expires_at = max(expires_at, management_grant.expires_at)
+                grant = grant or management_grant
+        active_cards.append((management_payment, grant, expires_at))
 
     return active_cards
 
@@ -1721,6 +1806,11 @@ async def _render_lead_subscription_card(
                 callback_data=f"payment_tariff:{payment.tariff_id}",
             )
         ])
+
+    if (grant and grant.status in ("issued", "active") and expires_at and expires_at > now):
+        keyboard_rows.append([InlineKeyboardButton(
+            text="Получить ссылку в чат", callback_data=f"refresh_chat:{payment.id}",
+        )])
 
     # Navigation row ONLY when total > 1
     if total > 1:

@@ -1,4 +1,4 @@
-"""Telegram deep links for application and hybrid sales funnels."""
+"""Platform contact links for application and hybrid sales funnels."""
 
 from __future__ import annotations
 
@@ -18,8 +18,11 @@ def extract_telegram_username(value: str | None) -> str | None:
     if candidate.startswith("@"):
         candidate = candidate[1:]
     elif "://" in candidate:
-        parsed = urlparse(candidate)
-        if parsed.hostname not in _TELEGRAM_HOSTS:
+        try:
+            parsed = urlparse(candidate)
+            if parsed.hostname not in _TELEGRAM_HOSTS:
+                return None
+        except ValueError:
             return None
         parts = [part for part in parsed.path.split("/") if part]
         if len(parts) != 1:
@@ -35,3 +38,22 @@ def build_manager_deep_link(manager_url: str | None, draft_text: str | None) -> 
     if not username or not text:
         return None
     return f"https://t.me/{username}?text={quote(text, safe='')}"
+
+
+def build_manager_contact_link(
+    manager_url: str | None, draft_text: str | None = None, *, platform: str = "telegram"
+) -> str | None:
+    """Use a complete URL in MAX; only Telegram supports our chat draft links."""
+    if platform != "max":
+        return build_manager_deep_link(manager_url, draft_text)
+    candidate = (manager_url or "").strip()
+    if not candidate or re.search(r"[\s\\\\\x00-\x1f\x7f]", candidate):
+        return None
+    try:
+        parsed = urlparse(candidate)
+        if (parsed.scheme in {"http", "https"} and parsed.hostname
+                and parsed.username is None and parsed.password is None):
+            return candidate
+    except ValueError:
+        pass
+    return None

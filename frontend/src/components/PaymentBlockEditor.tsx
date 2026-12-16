@@ -320,16 +320,22 @@ export const PaymentBlockEditor: React.FC<PaymentBlockEditorProps> = ({
               htmlFor="manager-url"
               className="text-[12px] font-semibold text-[var(--color-foreground-secondary)] block mb-1.5"
             >
-              Ссылка на Telegram менеджера
+              {platform === 'max' ? 'Ссылка для связи с менеджером' : 'Ссылка на Telegram менеджера'}
             </label>
             <input
               id="manager-url"
               type="text"
               className="input w-full text-[13px] h-9 mb-3"
               value={managerUrl}
-              placeholder="@manager или https://t.me/manager"
+              placeholder={platform === 'max' ? 'https://…' : '@manager или https://t.me/manager'}
               onChange={(e) => onManagerUrlChange(e.target.value)}
             />
+            {platform === 'max' ? (
+              <p className="text-[11px] text-[var(--color-foreground-tertiary)] mt-1.5">
+                Кнопка откроет указанную ссылку. MAX не подставляет готовый текст обращения.
+              </p>
+            ) : (
+              <>
             <label
               htmlFor="manager-text"
               className="text-[12px] font-semibold text-[var(--color-foreground-secondary)] block mb-1.5"
@@ -347,6 +353,8 @@ export const PaymentBlockEditor: React.FC<PaymentBlockEditorProps> = ({
             <p className="text-[11px] text-[var(--color-foreground-tertiary)] mt-1.5">
               Telegram подставит этот текст в поле ввода клиента при нажатии кнопки связи.
             </p>
+              </>
+            )}
           </motion.div>
         )}
       </AnimatePresence>
@@ -376,7 +384,7 @@ export const PaymentBlockEditor: React.FC<PaymentBlockEditorProps> = ({
               />
             </div>
             <p className="text-[11px] text-[var(--color-foreground-tertiary)] -mt-1">
-              Текст и медиа над кнопками выбора тарифа в Telegram.
+              {platform === 'max' ? 'Текст и фото в карточке тарифа MAX.' : 'Текст и медиа над кнопками выбора тарифа в Telegram.'}
             </p>
             <TariffDescriptionEditor
               value={node?.tariffSelectionText || 'Выберите подходящий тариф:'}
@@ -393,7 +401,7 @@ export const PaymentBlockEditor: React.FC<PaymentBlockEditorProps> = ({
               onUploadLargeMedia={onUploadLargePaymentMedia}
               onRemoveMedia={onRemovePaymentMedia}
               onReorderMedia={onReorderPaymentMedia}
-              mediaHint="Фото, видео или документы над текстом выбора тарифа"
+              mediaHint={platform === 'max' ? 'Фото JPG и PNG, до 10 МБ на файл' : 'Фото, видео или документы над текстом выбора тарифа'}
             />
           </motion.div>
         )}

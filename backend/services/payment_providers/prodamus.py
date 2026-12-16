@@ -317,6 +317,10 @@ class ProdamusProvider(PaymentProvider):
                         raw_response={"response_text": text[:200]},
                     )
 
+            if response.status_code >= 500 or response.status_code in (408, 409, 429):
+                return ChargeResult(
+                    success=False, status="pending", error_code=f"http_{response.status_code}",
+                )
             logger.error("Prodamus charge HTTP error %s: %s", response.status_code, response.text[:200])
             return ChargeResult(
                 success=False,

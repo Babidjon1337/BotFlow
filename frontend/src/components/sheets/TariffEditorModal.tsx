@@ -1065,7 +1065,7 @@ function TariffEditorForm({
             )}
             {deliverables.length === 0 && (
               <div className="rounded-xl border border-dashed border-border/80 bg-muted/20 p-3 text-center text-xs text-fg-tertiary">
-                Материалы ещё не добавлены. Добавьте закрытый канал, чат, файл или ссылку, которые получит клиент.
+                {isMax ? 'Добавьте закрытую группу MAX или внешнюю ссылку. Доступ в закрытый канал бот не выдаёт.' : 'Материалы ещё не добавлены. Добавьте закрытый канал, чат, файл или ссылку, которые получит клиент.'}
               </div>
             )}
 

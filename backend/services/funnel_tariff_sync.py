@@ -196,6 +196,7 @@ async def sync_tariff_to_funnel(bot_id: int, tariff: Tariff) -> bool:
                 has_payment_credentials=bool(bot.payment_creds_enc),
                 connected_chat_ids={chat.chat_id for chat in connected_chats},
                 bot_tariffs=all_tariffs,
+                platform=getattr(bot, "platform", "telegram"),
             )
             bot.funnel_complete = readiness.is_ready
 
@@ -267,6 +268,7 @@ async def remove_tariff_from_funnel(bot_id: int, tariff_id: str | uuid.UUID) -> 
                 has_payment_credentials=bool(bot.payment_creds_enc),
                 connected_chat_ids={chat.chat_id for chat in connected_chats},
                 bot_tariffs=all_tariffs,
+                platform=getattr(bot, "platform", "telegram"),
             )
             bot.funnel_complete = readiness.is_ready
 

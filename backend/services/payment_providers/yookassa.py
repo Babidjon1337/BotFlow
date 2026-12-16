@@ -276,7 +276,7 @@ class YooKassaProvider(PaymentProvider):
             logger.exception("Сетевая ошибка при списании YooKassa: %s", exc)
             return ChargeResult(
                 success=False,
-                status="failed",
+                status="pending",
                 error_code="network_error",
                 error_message=str(exc),
             )
@@ -303,6 +303,7 @@ class YooKassaProvider(PaymentProvider):
                         )
                 except Exception as exc:
                     logger.exception("Сетевая ошибка при повторном списании YooKassa без чека: %s", exc)
+                    return ChargeResult(success=False, status="pending", error_code="network_error")
             elif (
                 resp.status_code == 400
                 and "receipt" in resp_lower
@@ -333,8 +334,15 @@ class YooKassaProvider(PaymentProvider):
                         )
                 except Exception as exc:
                     logger.exception("Сетевая ошибка при повторном списании YooKassa с чеком: %s", exc)
+                    return ChargeResult(success=False, status="pending", error_code="network_error")
 
-        if resp.status_code != 200:
+        if resp.status_code >= 500 or resp.status_code in (408, 409, 429):
+            # A transport/provider failure does not establish that the charge
+            # was never accepted. Leave the existing attempt for reconciliation.
+            return ChargeResult(
+                success=False, status="pending", error_code=f"http_{resp.status_code}",
+            )
+        if resp.status_code not in (200, 201):
             logger.error("YooKassa charge error %s: %s", resp.status_code, resp.text)
             try:
                 err_data = resp.json()
@@ -383,7 +391,7 @@ class YooKassaProvider(PaymentProvider):
         else:
             return ChargeResult(
                 success=False,
-                status=pmt_status or "unknown",
+                status="pending",
                 provider_payment_id=pmt_id,
                 raw_response=data,
             )

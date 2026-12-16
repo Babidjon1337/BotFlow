@@ -30,7 +30,7 @@ async def test_max_revoke_requires_last_grant_and_confirmed_removal(monkeypatch,
     else:
         api.remove_member.assert_awaited_once_with(-400, 9)
     assert (removed, pending) == (int(not protected and not still_member), int(still_member))
-    assert grant.status == ("active" if still_member else "revoked")
+    assert grant.status == ("active" if still_member else "expired")
 
 
 @pytest.mark.anyio

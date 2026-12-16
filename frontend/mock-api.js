@@ -1,6 +1,8 @@
 // DEV-ONLY mock: подключается в index.html, активен только при ?mock=1
 (function () {
-  if (!location.search.includes('mock')) return;
+  const params = new URLSearchParams(location.search);
+  if (!['localhost', '127.0.0.1', '[::1]'].includes(location.hostname) || params.get('mock') !== '1') return;
+  const platform = params.get('platform') === 'max' ? 'max' : 'telegram';
   window.fetchOriginal = window.fetch.bind(window);
   window.Telegram = {
     WebApp: {
@@ -14,9 +16,10 @@
 
   const botPayload = {
     id: 14,
-    displayName: 'Продажа',
-    username: 'unknown',
-    botUrl: 'https://t.me/botflow_bot',
+    displayName: 'Продажа (' + platform.toUpperCase() + ')',
+    platform,
+    username: 'test_sales_bot',
+    botUrl: platform === 'max' ? 'https://max.ru/test_sales_bot' : 'https://t.me/test_sales_bot',
     status: 'inactive',
     mediaSyncDone: true,
     tokenPreview: '123456:AAH…',
@@ -89,7 +92,7 @@
       return ok({ status: 'ok', funnelComplete: false, botStatus: 'inactive', stopped: false, readinessReasons: [] });
     }
     if (path.startsWith('/api/bots/14/quote')) {
-      return ok({ scenarioType: 'sales_funnel', platforms: ['telegram'], currency: 'RUB', lineItems: [{ code: 'sales_funnel_base', amountMinor: 99000 }], subtotalMinor: 99000, totalMinor: 99000, checkoutAvailable: false });
+      return ok({ scenarioType: 'sales_funnel', platforms: [platform], currency: 'RUB', lineItems: [{ code: 'sales_funnel_base', amountMinor: 99000 }], subtotalMinor: 99000, totalMinor: 99000, checkoutAvailable: false });
     }
     if (path.startsWith('/api/bots/14/toggle')) return ok({ status: 'ok' });
     if (path === '/api/billing/catalog') return ok({ products: [{ id: 'pro', name: 'Подписка бота', price: 990, period: 'month' }] });
@@ -109,11 +112,11 @@
     }
     if (path.startsWith('/api/bots/14/broadcasts')) {
       if (method === 'POST') {
-        return ok({ id: 'b1', status: 'queued', audience: 'all', text: 'Тест', platform: 'telegram', totalRecipients: 1248, sentCount: 0, failedCount: 0, scheduledAt: null, createdAt: new Date().toISOString(), completedAt: null, lastError: null });
+        return ok({ id: 'b1', status: 'queued', audience: 'all', text: 'Тест', platform, totalRecipients: 1248, sentCount: 0, failedCount: 0, scheduledAt: null, createdAt: new Date().toISOString(), completedAt: null, lastError: null });
       }
       return ok({ broadcasts: [
-        { id: 'b1', status: 'scheduled', audience: 'all', text: 'Скидка 20% на курс до конца недели!', platform: 'telegram', totalRecipients: 936, sentCount: 0, failedCount: 0, scheduledAt: '2026-09-03T10:00:00Z', createdAt: '2026-08-30T12:00:00Z', completedAt: null, lastError: null },
-        { id: 'b2', status: 'sent', audience: 'paid', text: 'Спасибо за покупку! Вот ваш бонус.', platform: 'telegram', totalRecipients: 312, sentCount: 312, failedCount: 0, scheduledAt: null, createdAt: '2026-08-29T12:00:00Z', completedAt: '2026-08-29T12:20:00Z', lastError: null },
+        { id: 'b1', status: 'scheduled', audience: 'all', text: 'Скидка 20% на курс до конца недели!', platform, totalRecipients: 936, sentCount: 0, failedCount: 0, scheduledAt: '2026-09-03T10:00:00Z', createdAt: '2026-08-30T12:00:00Z', completedAt: null, lastError: null },
+        { id: 'b2', status: 'sent', audience: 'paid', text: 'Спасибо за покупку! Вот ваш бонус.', platform, totalRecipients: 312, sentCount: 312, failedCount: 0, scheduledAt: null, createdAt: '2026-08-29T12:00:00Z', completedAt: '2026-08-29T12:20:00Z', lastError: null },
       ] });
     }
     if (path.startsWith('/api/bots/14/stats/chart')) return ok({ points: [ { date: '2026-08-25', sales: 2 }, { date: '2026-08-26', sales: 1 }, { date: '2026-08-27', sales: 3 } ] });

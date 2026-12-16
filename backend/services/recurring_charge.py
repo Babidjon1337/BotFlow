@@ -7,16 +7,12 @@ import uuid
 
 from database.models import Subscription
 from database.requests.bot_rq import get_bot_by_id
-from database.requests.chat_access_rq import (
-    extend_chat_access_grants_for_payment,
-    revoke_chat_access_grants_for_payment,
-)
-from database.requests.client_payment_rq import create_client_payment
 from database.requests.subscription_rq import (
     create_payment_attempt,
     get_subscription_by_id,
     mark_payment_attempt_failed,
     mark_payment_attempt_success,
+    record_pending_attempt,
 )
 from services.payment_providers import get_payment_provider
 from services.security import crypto
@@ -40,12 +36,13 @@ async def execute_recurring_charge(
     if subscription.status == "terminated":
         return False, "Подписка прекращена."
 
-    if subscription.status not in ("active", "past_due") and not manual:
-        return False, f"Подписка в статусе '{subscription.status}' не подлежит автосписанию."
+    allowed_statuses = {"active", "past_due", "failed"} if manual else {"active", "past_due"}
+    if subscription.status not in allowed_statuses:
+        return False, "Подписка не допускает повторного списания."
 
     # Check auto_renew setting
     snapshot = subscription.tariff_snapshot or {}
-    if not snapshot.get("auto_renew", True) and not manual:
+    if snapshot.get("auto_renew", True) is not True:
         return False, "Автопродление отключено пользователем."
 
     bot_config = subscription.bot
@@ -69,7 +66,12 @@ async def execute_recurring_charge(
             amount=subscription.amount,
             currency=subscription.currency,
             idempotency_key=idempotency_key,
+            manual=manual,
+            expected_next_charge_at=subscription.next_charge_at,
+            expected_retry_count=subscription.retry_count,
         )
+    except ValueError as exc:
+        return False, str(exc)
     except Exception as exc:
         # Idempotency collision means attempt already exists
         logger.warning(
@@ -94,26 +96,20 @@ async def execute_recurring_charge(
         )
     except Exception as exc:
         logger.exception("Ошибка при вызове провайдера %s: %s", subscription.provider, exc)
-        await mark_payment_attempt_failed(
-            attempt.id,
-            error_code="provider_exception",
-            error_message=str(exc),
-        )
-        return False, f"Исключение платежного провайдера: {exc}"
+        # No retry when the provider could already have accepted the request.
+        await record_pending_attempt(attempt.id, None)
+        return False, "Неизвестный результат списания, требуется подтверждение."
 
-    if charge_result.success:
+    if (charge_result.status == "pending" or charge_result.error_code == "network_error"
+            or (charge_result.error_code or "").startswith("http_5")):
+        await record_pending_attempt(attempt.id, charge_result.provider_payment_id)
+        return False, "Списание ожидает подтверждения платёжной системы."
+
+    if charge_result.success and charge_result.status == "succeeded":
         _, updated_sub, renewal_payment = await mark_payment_attempt_success(
             attempt.id,
             provider_payment_id=charge_result.provider_payment_id,
         )
-
-        # Extend chat access grant if bound to initial payment
-        if (updated_sub.status != "terminated" and subscription.initial_payment_id
-                and getattr(bot_config, "platform", None) != "max"):
-            try:
-                await extend_chat_access_grants_for_payment(subscription.initial_payment_id)
-            except Exception as e:
-                logger.warning("Не удалось продлить ChatAccessGrant: %s", e)
 
         # Notify user in client bot
         if updated_sub.status != "terminated" and subscription.user_id and bot_config.bot_token_enc:
@@ -128,7 +124,7 @@ async def execute_recurring_charge(
                         f"✅ <b>Подписка успешно продлена!</b>\n\n"
                         f"Тариф: <b>{tariff_title}</b>\n"
                         f"Сумма: <b>{subscription.amount:,.0f} {subscription.currency}</b>\n"
-                        f"Доступ продлен без перерывов."
+                        "Оплаченный период продлён. Управление доступом: /sub."
                     ),
                 )
                 await bot.session.close()
@@ -157,13 +153,8 @@ async def execute_recurring_charge(
         )
 
         if updated_sub.status == "failed":
-            # Retries exhausted -> revoke access
-            if subscription.initial_payment_id:
-                try:
-                    await revoke_chat_access_grants_for_payment(subscription.initial_payment_id)
-                except Exception as e:
-                    logger.warning("Не удалось отозвать доступ: %s", e)
-
+            # Expiry worker revokes actual chat membership after paid-through;
+            # never set a DB-only revoked status here.
             if subscription.user_id and bot_config.bot_token_enc:
                 try:
                     from aiogram import Bot

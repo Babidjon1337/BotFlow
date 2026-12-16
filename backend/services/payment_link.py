@@ -846,16 +846,17 @@ async def send_success_message(
 
                         # 1. Process Telegram Channels and Groups
                         if chat_items and client_payment:
-                            from services.chat_access import issue_paid_chat_invites, ChatAccessError
+                            from services.chat_access import issue_paid_chat_invites_map, ChatAccessError
                             try:
-                                invite_links = await issue_paid_chat_invites(
+                                invite_links = await issue_paid_chat_invites_map(
                                     bot_config=bot_config,
                                     payment=client_payment,
                                     tariff=tariff,
                                     http_session=http_session,
                                 )
                                 for i, d in enumerate(chat_items):
-                                    lnk = invite_links[i] if i < len(invite_links) else (invite_links[0] if invite_links else None)
+                                    chat_key = str(d.get("chatId") or d.get("chat_id") or "").strip()
+                                    lnk = invite_links.get(chat_key)
                                     if not lnk:
                                         continue
                                     d_title = (d.get("title") or "").strip()
@@ -869,6 +870,10 @@ async def send_success_message(
                                         else:
                                             btn_text = f"💬 Вступить в чат {i + 1}" if len(chat_items) > 1 else "💬 Вступить в закрытый чат"
                                     buttons.append([InlineKeyboardButton(text=btn_text, url=lnk)])
+                                if invite_links:
+                                    buttons.append([InlineKeyboardButton(
+                                        text="Получить новую ссылку", callback_data=f"refresh_chat:{client_payment.id}",
+                                    )])
                             except ChatAccessError as exc:
                                 logger.error(
                                     "Не удалось выдать доступ в чат: bot_id=%s, payment_id=%s, error=%s",
@@ -919,10 +924,10 @@ async def send_success_message(
                         if buttons or file_items:
                             content_lines.append("Все доступы и материалы открыты по кнопкам ниже 👇")
                         if chat_items and not chat_error:
-                            if len(chat_items) > 1:
-                                content_lines.append("\n<i>Ссылки на каналы и чаты персональные и сработают только один раз.</i>")
-                            else:
-                                content_lines.append("\n<i>Ссылка на вступление персональная и сработает только для одного входа.</i>")
+                            content_lines.append(
+                                "\n<i>Подайте заявку с аккаунта покупателя. Приглашение действует до 30 минут. "
+                                "Если срок ссылки истёк, нажмите «Получить новую ссылку».</i>"
+                            )
                         elif chat_error and not buttons:
                             content_lines.append("\nК сожалению, произошла небольшая заминка при генерации ссылки на чат. Администратор уже уведомлен и свяжется с вами!")
 

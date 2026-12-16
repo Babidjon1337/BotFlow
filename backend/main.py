@@ -249,6 +249,7 @@ async def save_funnel(bot_id: int, funnel: FunnelSchema, request: Request):
         has_payment_credentials=bool(bot.payment_creds_enc),
         connected_chat_ids={chat.chat_id for chat in connected_chats},
         bot_tariffs=bot_tariffs,
+        platform=getattr(bot, "platform", "telegram"),
     )
     saved_bot = await update_bot_funnel(
         bot_id,
@@ -440,19 +441,45 @@ async def _process_payment_webhook(
             raw_data=raw_data,
         )
 
-        if verified_payment.provider == "yookassa" and verified_payment.attempt_id:
-            if not verified_payment.subscription_id or verified_payment.amount is None:
-                raise PaymentWebhookError("YooKassa recurring payment is missing local identifiers")
-            from database.requests.subscription_rq import mark_payment_attempt_success
+        is_yookassa_rebill = verified_payment.provider == "yookassa" and verified_payment.attempt_id
+        is_prodamus_rebill = (
+            verified_payment.provider == "prodamus" and verified_payment.recurring_order_key
+        )
+        if is_yookassa_rebill or is_prodamus_rebill:
+            from database.requests.subscription_rq import (
+                get_recurring_attempt_by_order,
+                mark_payment_attempt_failed,
+                mark_payment_attempt_success,
+            )
+
+            attempt_id, subscription_id = verified_payment.attempt_id, verified_payment.subscription_id
+            if is_prodamus_rebill:
+                attempt = await get_recurring_attempt_by_order(verified_payment.recurring_order_key)
+                if attempt:
+                    attempt_id, subscription_id = attempt.id, attempt.subscription_id
+            if not attempt_id or not subscription_id or verified_payment.amount is None or not verified_payment.currency:
+                raise PaymentWebhookError("Recurring payment is missing local identifiers")
 
             try:
+                if verified_payment.recurring_status == "canceled":
+                    await mark_payment_attempt_failed(
+                        attempt_id, error_code="provider_canceled",
+                        expected_subscription_id=subscription_id,
+                        expected_bot_id=bot_config.id,
+                        expected_amount=verified_payment.amount,
+                        expected_currency=verified_payment.currency,
+                        provider_payment_id=verified_payment.payment_id,
+                        expected_provider=verified_payment.provider,
+                    )
+                    return JSONResponse({"status": "ok"})
                 _, _, renewal_payment = await mark_payment_attempt_success(
-                    verified_payment.attempt_id,
+                    attempt_id,
                     provider_payment_id=verified_payment.payment_id,
-                    expected_subscription_id=verified_payment.subscription_id,
+                    expected_subscription_id=subscription_id,
                     expected_bot_id=bot_config.id,
                     expected_amount=verified_payment.amount,
                     expected_currency=verified_payment.currency,
+                    expected_provider=verified_payment.provider,
                 )
             except ValueError as exc:
                 raise PaymentWebhookError(str(exc)) from exc
@@ -463,8 +490,8 @@ async def _process_payment_webhook(
                 renewal_payment.id, getattr(request.app.state, "session", None)
             )
             logger.info(
-                "Продление YooKassa подтверждено и записано: attempt_id=%s, payment_id=%s",
-                verified_payment.attempt_id,
+                "Продление подтверждено и записано: attempt_id=%s, payment_id=%s",
+                attempt_id,
                 renewal_payment.id,
             )
             return JSONResponse({"status": "ok"})
@@ -527,9 +554,6 @@ async def _process_payment_webhook(
         fulfillment = await process_client_payment_fulfillment(
             payment.id, getattr(request.app.state, "session", None)
         )
-        if newly_paid and is_recurring_payment and getattr(bot_config, "platform", None) != "max":
-            from services.payment_webhook import extend_subscription_access
-            await extend_subscription_access(payment.id)
 
         logger.info(
             "Платёж обработан: payment_id=%s, new=%s, access=%s, owner_notice=%s",

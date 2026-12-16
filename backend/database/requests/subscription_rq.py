@@ -12,6 +12,7 @@ from sqlalchemy.orm import selectinload
 from database.models import (
     async_session,
     BotConfig,
+    ChatAccessGrant,
     ClientPayment,
     Lead,
     PaymentAttempt,
@@ -152,6 +153,10 @@ async def get_due_subscriptions(limit: int = 50) -> list[Subscription]:
             .where(
                 Subscription.status.in_(["active", "past_due"]),
                 Subscription.next_charge_at <= now,
+                ~select(PaymentAttempt.id).where(
+                    PaymentAttempt.subscription_id == Subscription.id,
+                    PaymentAttempt.status == "pending",
+                ).exists(),
             )
             .order_by(Subscription.next_charge_at.asc())
             .limit(limit)
@@ -189,12 +194,39 @@ async def create_payment_attempt(
     amount: Decimal,
     currency: str,
     idempotency_key: str,
+    *,
+    manual: bool = False,
+    expected_next_charge_at: datetime | None = None,
+    expected_retry_count: int | None = None,
 ) -> PaymentAttempt:
     """Create a pending payment attempt record with unique idempotency key."""
     async with async_session() as session:
         sub = await session.get(Subscription, subscription_id, with_for_update=True)
-        if not sub or sub.status == "terminated":
-            raise ValueError("Подписка прекращена.")
+        allowed_statuses = {"active", "past_due", "failed"} if manual else {"active", "past_due"}
+        if not sub or sub.status not in allowed_statuses:
+            raise ValueError("Подписка не допускает повторного списания.")
+        if (sub.tariff_snapshot or {}).get("auto_renew", True) is not True:
+            raise ValueError("Автопродление отключено.")
+        now = datetime.now(timezone.utc)
+        due = sub.next_charge_at
+        if due is not None and due.tzinfo is None:
+            due = due.replace(tzinfo=timezone.utc)
+        expected = expected_next_charge_at
+        if expected is not None and expected.tzinfo is None:
+            expected = expected.replace(tzinfo=timezone.utc)
+        if (
+            due is None or due > now
+            or (expected is not None and due != expected)
+            or (expected_retry_count is not None and sub.retry_count != expected_retry_count)
+            or sub.provider != provider or sub.amount != amount or sub.currency != currency
+        ):
+            raise ValueError("Дата или условия списания изменились.")
+        outstanding = await session.scalar(select(PaymentAttempt.id).where(
+            PaymentAttempt.subscription_id == subscription_id,
+            PaymentAttempt.status == "pending",
+        ).limit(1))
+        if outstanding is not None:
+            raise ValueError("Предыдущее списание ожидает подтверждения.")
         attempt = PaymentAttempt(
             subscription_id=subscription_id,
             provider=provider,
@@ -209,6 +241,29 @@ async def create_payment_attempt(
         return attempt
 
 
+async def record_pending_attempt(attempt_id: uuid.UUID, provider_payment_id: str | None) -> None:
+    async with async_session() as session:
+        attempt = await session.get(PaymentAttempt, attempt_id, with_for_update=True)
+        if not attempt or attempt.status != "pending":
+            return
+        if provider_payment_id:
+            if attempt.provider_payment_id not in (None, provider_payment_id):
+                raise ValueError("Provider payment ID conflicts with the local attempt")
+            attempt.provider_payment_id = provider_payment_id
+        sub = await session.get(Subscription, attempt.subscription_id, with_for_update=True)
+        if sub and sub.status not in ("canceled", "terminated"):
+            sub.last_error = "Списание ожидает подтверждения провайдера; повторное списание заблокировано."
+        await session.commit()
+
+
+async def get_recurring_attempt_by_order(order_key: str) -> PaymentAttempt | None:
+    async with async_session() as session:
+        return await session.scalar(select(PaymentAttempt).where(
+            PaymentAttempt.idempotency_key == order_key,
+            PaymentAttempt.provider == "prodamus",
+        ))
+
+
 async def mark_payment_attempt_success(
     attempt_id: uuid.UUID,
     provider_payment_id: Optional[str] = None,
@@ -217,6 +272,7 @@ async def mark_payment_attempt_success(
     expected_bot_id: int | None = None,
     expected_amount: Decimal | None = None,
     expected_currency: str | None = None,
+    expected_provider: str | None = None,
 ) -> tuple[PaymentAttempt, Subscription, ClientPayment]:
     """Persist a successful renewal, its ledger row, and next billing date atomically."""
     now = datetime.now(timezone.utc)
@@ -238,6 +294,7 @@ async def mark_payment_attempt_success(
             or (expected_amount is not None and attempt.amount != expected_amount)
             or (expected_currency is not None and attempt.currency != expected_currency)
             or attempt.provider != sub.provider
+            or (expected_provider is not None and attempt.provider != expected_provider)
         ):
             raise ValueError("Verified recurring payment does not match the local attempt")
 
@@ -248,11 +305,14 @@ async def mark_payment_attempt_success(
         ledger = await session.scalar(
             select(ClientPayment).where(ClientPayment.idempotence_key == ledger_key)
         )
+        initial_payment_id = getattr(sub, "initial_payment_id", None)
         if ledger is None:
             ledger_snapshot = dict(sub.tariff_snapshot or {})
             ledger_snapshot["is_recurring_renewal"] = True
+            if initial_payment_id:
+                ledger_snapshot["initial_subscription_payment_id"] = str(initial_payment_id)
             max_delivery = (
-                sub.status not in ("terminated", "canceled")
+                sub.status != "terminated"
                 and getattr(await session.get(BotConfig, sub.bot_id), "platform", None) == "max"
             )
             payment_time = attempt.paid_at or now
@@ -287,7 +347,7 @@ async def mark_payment_attempt_success(
         if provider_payment_id:
             attempt.provider_payment_id = provider_payment_id
 
-        if not already_succeeded and sub.status not in ("canceled", "terminated"):
+        if not already_succeeded and sub.status != "terminated":
             period = (
                 sub.tariff_snapshot.get("recurring_period")
                 or sub.tariff_snapshot.get("recurringPeriod")
@@ -295,11 +355,33 @@ async def mark_payment_attempt_success(
                 or sub.tariff_snapshot.get("billingPeriod")
             )
             delta = compute_recurring_period_delta(period)
+            # A signed webhook and an immediate provider response can race.
+            # Extend paid-through once, within the same locked transaction.
+            config = await session.get(BotConfig, sub.bot_id) if initial_payment_id else None
+            if config is not None and config.platform != "max":
+                initial = await session.get(ClientPayment, initial_payment_id)
+                if initial and not (initial.tariff_snapshot or {}).get("subscription_terminated_at"):
+                    grants = await session.scalars(select(ChatAccessGrant).where(
+                        ChatAccessGrant.client_payment_id == initial_payment_id,
+                        ChatAccessGrant.status.in_(("issued", "active", "expired")),
+                        ChatAccessGrant.expires_at.is_not(None),
+                    ).with_for_update(of=ChatAccessGrant))
+                    for grant in grants.all():
+                        end = grant.expires_at
+                        if end.tzinfo is None:
+                            end = end.replace(tzinfo=timezone.utc)
+                        # Only known natural expiration can be restored.
+                        # Legacy/manual "revoked" grants never qualify.
+                        if grant.status == "expired":
+                            grant.status = "issued"
+                            grant.joined_at = None
+                        grant.expires_at = max(end, now) + delta
             sub.last_charge_at = now
             sub.next_charge_at = now + delta
             sub.retry_count = 0
-            sub.status = "active"
-            sub.last_error = None
+            if sub.status != "canceled":
+                sub.status = "active"
+                sub.last_error = None
 
         await session.commit()
         await session.refresh(attempt)
@@ -313,17 +395,38 @@ async def mark_payment_attempt_failed(
     error_code: Optional[str] = None,
     error_message: Optional[str] = None,
     max_retries: int = 3,
+    *,
+    expected_subscription_id: uuid.UUID | None = None,
+    expected_bot_id: int | None = None,
+    expected_amount: Decimal | None = None,
+    expected_currency: str | None = None,
+    provider_payment_id: str | None = None,
+    expected_provider: str | None = None,
 ) -> tuple[PaymentAttempt, Subscription]:
     """Mark attempt failed and apply retry policy to subscription."""
     now = datetime.now(timezone.utc)
     async with async_session() as session:
-        attempt = await session.get(PaymentAttempt, attempt_id)
+        attempt = await session.get(PaymentAttempt, attempt_id, with_for_update=True)
         if not attempt:
             raise ValueError(f"PaymentAttempt {attempt_id} not found")
         sub = await session.get(Subscription, attempt.subscription_id, with_for_update=True)
         if not sub:
             raise ValueError(f"Subscription {attempt.subscription_id} not found")
 
+        if (
+            (expected_subscription_id is not None and sub.id != expected_subscription_id)
+            or (expected_bot_id is not None and sub.bot_id != expected_bot_id)
+            or (expected_amount is not None and attempt.amount != expected_amount)
+            or (expected_currency is not None and attempt.currency != expected_currency)
+            or (provider_payment_id and attempt.provider_payment_id not in (None, provider_payment_id))
+            or attempt.provider != sub.provider
+            or (expected_provider is not None and attempt.provider != expected_provider)
+        ):
+            raise ValueError("Verified recurring failure does not match the local attempt")
+        if attempt.status in ("succeeded", "failed"):
+            return attempt, sub
+        if provider_payment_id:
+            attempt.provider_payment_id = provider_payment_id
         attempt.status = "failed"
         attempt.error_code = error_code
         attempt.error_message = error_message
@@ -369,8 +472,8 @@ async def cancel_subscription(
 
     now = datetime.now(timezone.utc)
     async with async_session() as session:
-        sub = await session.get(Subscription, sub_uuid)
-        if not sub:
+        sub = await session.get(Subscription, sub_uuid, with_for_update=True)
+        if not sub or sub.status == "terminated":
             return None
         sub.status = "canceled"
         sub.canceled_at = now

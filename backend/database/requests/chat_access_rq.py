@@ -95,7 +95,7 @@ async def activate_chat_access_grant(
                 ChatAccessGrant.invite_link == invite_link,
             )
         )
-        if not grant or grant.status != "issued":
+        if not grant or grant.status != "issued" or (grant.expires_at and grant.expires_at <= datetime.now(timezone.utc)):
             return None
         # The invite URL alone is not sufficient: it must be used by the buyer.
         from database.models import Lead
@@ -110,6 +110,37 @@ async def activate_chat_access_grant(
         return grant
 
 
+async def process_paid_chat_join_request(*, bot_id, chat_id, invite_link, user_id, approve):
+    """Treat unrelated manual invite links as owned by the community, not BotFlow."""
+    from database.models import ClientPayment, Lead
+
+    async with async_session() as session:
+        candidate = await session.scalar(select(ChatAccessGrant).where(
+            ChatAccessGrant.bot_id == bot_id,
+            ChatAccessGrant.chat_id == str(chat_id),
+            ChatAccessGrant.invite_link == invite_link,
+        ))
+        if not candidate:
+            return False, None
+        payment = await session.get(ClientPayment, candidate.client_payment_id, with_for_update=True)
+        lead = await session.get(Lead, candidate.lead_id, with_for_update=True)
+        grant = await session.get(ChatAccessGrant, candidate.id, populate_existing=True, with_for_update=True)
+        if (
+            not grant or not lead or lead.bot_id != bot_id or lead.telegram_id != user_id
+            or not payment or payment.bot_id != bot_id or payment.lead_id != lead.id
+            or payment.status != "succeeded"
+            or (payment.tariff_snapshot or {}).get("subscription_terminated_at")
+            or grant.status != "issued"
+            or (grant.expires_at and grant.expires_at <= datetime.now(timezone.utc))
+        ):
+            return True, None
+        await approve()
+        grant.status = "active"
+        grant.joined_at = datetime.now(timezone.utc)
+        await session.commit()
+        return True, grant
+
+
 async def get_expired_chat_access_grants(limit: int = 100) -> list[ChatAccessGrant]:
     """Return all active grants whose expires_at is past now."""
     now = datetime.now(timezone.utc)
@@ -120,8 +151,8 @@ async def get_expired_chat_access_grants(limit: int = 100) -> list[ChatAccessGra
                     select(ChatAccessGrant)
                     .where(
                         or_(
-                            and_(ChatAccessGrant.status == "active", ChatAccessGrant.expires_at <= now),
-                            and_(ChatAccessGrant.status == "revoking", ChatAccessGrant.invite_link.like("max:%")),
+                            and_(ChatAccessGrant.status.in_(("active", "issued")), ChatAccessGrant.expires_at <= now),
+                            ChatAccessGrant.status == "revoking",
                         ),
                     )
                     .limit(limit)
@@ -174,7 +205,7 @@ async def extend_chat_access_grants_for_payment(
         grants = list(
             (
                 await session.scalars(
-                    select(ChatAccessGrant).where(ChatAccessGrant.client_payment_id == normalized_id)
+                    select(ChatAccessGrant).where(ChatAccessGrant.client_payment_id == normalized_id, ChatAccessGrant.status.in_(("active", "issued", "expired")))
                 )
             ).all()
         )
@@ -182,8 +213,8 @@ async def extend_chat_access_grants_for_payment(
         for grant in grants:
             base_time = grant.expires_at if (grant.expires_at and grant.expires_at > now) else now
             grant.expires_at = base_time + period_delta
-            if grant.status == "revoked":
-                grant.status = "active"
+            if grant.status == "expired":
+                grant.status = "issued"
 
         if isinstance(payment.tariff_snapshot, dict):
             snapshot = dict(payment.tariff_snapshot)

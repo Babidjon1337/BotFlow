@@ -74,7 +74,7 @@ const ButtonInput = ({
               : "text-[var(--color-foreground-tertiary)]"
           }`}
         >
-          {len} / 64 {isOverRecommended && !isOverLimit && "(длинно для ТГ)"}
+          {len} / 64 {isOverRecommended && !isOverLimit && "(длинная надпись)"}
         </span>
       </div>
       <input
@@ -88,11 +88,11 @@ const ButtonInput = ({
       />
       <p className="text-[11px] text-[var(--color-foreground-tertiary)] leading-tight flex items-start gap-1">
         {isOverLimit ? (
-          <><XCircle size={11} className="shrink-0 mt-0.5 text-[var(--color-danger)]" /><span className="text-[var(--color-danger)] font-semibold">Telegram не допускает кнопки длиннее 64 символов</span></>
+          <><XCircle size={11} className="shrink-0 mt-0.5 text-[var(--color-danger)]" /><span className="text-[var(--color-danger)] font-semibold">Используйте не больше 64 символов</span></>
         ) : isOverRecommended ? (
           <><AlertTriangle size={11} className="shrink-0 mt-0.5 text-[var(--color-warning)]" /><span className="text-[var(--color-warning)]">Рекомендуем до 30 символов, иначе надпись может не поместиться на экране телефона</span></>
         ) : (
-          <span>Надпись на кнопке в Telegram</span>
+          <span>Надпись на кнопке бота</span>
         )}
       </p>
     </div>
@@ -783,7 +783,9 @@ export const Build = ({ onNavigateToCreateTariff }: BuildProps = {}) => {
         : !!t.actionData?.trim() || (Array.isArray(t.deliverables) && t.deliverables.length > 0)),
     ) &&
     (paymentMode === "application" || paymentMode === "hybrid"
-      ? !!paymentBlock?.managerText?.trim() && !!paymentBlock?.managerUrl?.trim()
+      ? appState.activeBot?.platform === "max"
+        ? /^https?:\/\/[^\s]+$/i.test(paymentBlock?.managerUrl?.trim() || "")
+        : !!paymentBlock?.managerText?.trim() && !!paymentBlock?.managerUrl?.trim()
       : true) &&
     (paymentBlock.tariffs.length > 1
       ? !!paymentBlock?.tariffSelectionText?.trim()
@@ -1110,6 +1112,7 @@ export const Build = ({ onNavigateToCreateTariff }: BuildProps = {}) => {
                     mediaAssetId={getBlock("start")?.mediaAssetId}
                     mediaType={getBlock("start")?.mediaType}
                     mediaAssets={getBlock("start")?.mediaAssets ?? []}
+                    mediaHint={appState.activeBot.platform === "max" ? "Только фото JPG и PNG, до 10 МБ на файл" : undefined}
                     onUploadMedia={(file) => handleMediaUpload("start", file)}
                     onUploadLargeMedia={appState.activeBot.platform === "max" ? undefined : (file) => handleLargeFileDetected("start", file)}
                     onRemoveMedia={(assetId) => removeMedia("start", assetId)}
@@ -1687,16 +1690,15 @@ export const Build = ({ onNavigateToCreateTariff }: BuildProps = {}) => {
                               <span>Переход к менеджеру</span>
                             </div>
                             <p className="text-[12px] text-[var(--color-foreground-secondary)] mb-2">
-                              В Telegram откроется чат с
-                              администратором/менеджером, с предзаполненным
-                              текстом:
+                              {appState.activeBot.platform === "max"
+                                ? "Откроется ссылка для связи с менеджером. Текст не подставляется."
+                                : "В Telegram откроется чат с менеджером с предзаполненным текстом:"}
                             </p>
-                            <div className="p-2.5 rounded-xl bg-[var(--color-surface-2)] border border-[var(--color-border)] text-[12px] italic text-[var(--color-foreground)]">
-                              «
-                              {paymentBlock?.managerText ||
-                                "Здравствуйте! Хочу узнать подробнее."}
-                              »
-                            </div>
+                            {appState.activeBot.platform !== "max" && (
+                              <div className="p-2.5 rounded-xl bg-[var(--color-surface-2)] border border-[var(--color-border)] text-[12px] italic text-[var(--color-foreground)]">
+                                «{paymentBlock?.managerText || "Здравствуйте! Хочу узнать подробнее."}»
+                              </div>
+                            )}
                           </div>
 
                           <button

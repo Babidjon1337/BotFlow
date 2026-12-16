@@ -71,13 +71,13 @@ function collectTariffOptions(nodes: unknown[]): BroadcastTariffOption[] {
   for (const node of nodes) {
     for (const tariff of (node as { tariffs?: unknown[] }).tariffs ?? []) {
       const t = tariff as {
-        id?: string; name?: string; price?: string; actionType?: string; actionData?: string;
+        id?: string; name?: string; price?: string | number; isActive?: boolean; is_active?: boolean;
       };
-      if (!t.id) continue;
+      if (!t.id || t.isActive === false || t.is_active === false) continue;
       options.push({
         id: t.id,
         name: t.name || 'Тариф',
-        price: t.price || '',
+        price: t.price == null ? '' : String(t.price),
         isLink: true,
       });
     }

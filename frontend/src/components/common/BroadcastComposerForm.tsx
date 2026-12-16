@@ -138,7 +138,7 @@ export function BroadcastComposerForm({
   const isMax = useAppState().appState.bots.find(bot => bot.id === botId)?.platform === 'max';
   const hasMediaAttached = assetIds.length > 0 || pendingFiles.length > 0;
   const maxLimit = hasMediaAttached ? 1024 : 4096;
-  const plainLength = getPlainTextLength(text);
+  const plainLength = isMax ? text.trim().length : getPlainTextLength(text);
   const isOverLimit = plainLength > maxLimit;
 
   const isValid =
@@ -149,7 +149,7 @@ export function BroadcastComposerForm({
       ? true
       : buttonMode === 'tariffs'
         ? tariffIds.length > 0
-        : /^https:\/\/\S+\.\S+/.test(consultUrl.trim()));
+        : /^https?:\/\/\S+\.\S+/.test(consultUrl.trim()));
   const recipients = counts ? counts[audience] : null;
 
   const buildButton = (): BroadcastButton | undefined => {
@@ -284,7 +284,7 @@ export function BroadcastComposerForm({
         title: 'Превышен лимит текста',
         message: hasMediaAttached
           ? `При наличии медиа длина текста в Telegram не может превышать 1 024 символа (сейчас ${plainLength}).`
-          : `Длина сообщения в Telegram не может превышать 4 096 символов (сейчас ${plainLength}).`,
+          : `Длина сообщения в ${isMax ? 'MAX' : 'Telegram'} не может превышать 4 096 символов (сейчас ${plainLength}).`,
       });
       return;
     }
@@ -404,21 +404,40 @@ export function BroadcastComposerForm({
         />
       </div>}
 
-      {/* ── Текст с форматированием Telegram ── */}
+      {isMax && <p className="text-meta text-fg-tertiary">В MAX рассылка отправляется обычным текстом и кнопками, без форматирования и вложений.</p>}
+      {/* ── Текст рассылки ── */}
       <div>
         <label
+          htmlFor={isMax ? 'max-broadcast-body' : undefined}
           className="text-micro font-bold uppercase tracking-wide text-fg-tertiary mb-1.5 block"
         >
           Текст сообщения
         </label>
-        <TelegramTextEditor
-          value={text}
-          onChange={setText}
-          placeholder="Например: скидка 20% на курс до конца недели…"
-          hasMedia={hasMediaAttached}
-          minHeight="min-h-[110px]"
-          maxHeight="max-h-[300px]"
-        />
+        {isMax ? (
+          <>
+            <textarea
+              id="max-broadcast-body"
+              value={text}
+              onChange={(event) => setText(event.target.value)}
+              placeholder="Например: скидка 20% на курс до конца недели…"
+              className="input min-h-[110px] max-h-[300px] w-full resize-y py-2"
+              aria-describedby="max-broadcast-count"
+              aria-invalid={isOverLimit}
+            />
+            <p id="max-broadcast-count" className={`mt-1 text-right text-micro ${isOverLimit ? 'text-danger' : 'text-fg-tertiary'}`}>
+              {plainLength} / {maxLimit}
+            </p>
+          </>
+        ) : (
+          <TelegramTextEditor
+            value={text}
+            onChange={setText}
+            placeholder="Например: скидка 20% на курс до конца недели…"
+            hasMedia={hasMediaAttached}
+            minHeight="min-h-[110px]"
+            maxHeight="max-h-[300px]"
+          />
+        )}
       </div>
 
       {/* ── Кнопка под сообщением ── */}
@@ -471,7 +490,7 @@ export function BroadcastComposerForm({
             </div>
             <div>
               <label htmlFor={`${idPrefix}-btn-url`} className="block text-body-sm font-medium text-fg-primary">
-                Ссылка (Telegram или сайт)
+                Ссылка для связи
               </label>
               <input
                 id={`${idPrefix}-btn-url`}
@@ -482,7 +501,7 @@ export function BroadcastComposerForm({
                 className="input mt-1 w-full"
               />
               <p className="mt-1 text-meta text-fg-tertiary">
-                Ссылка на ваш Telegram-профиль или чат — клиент напишет напрямую.
+                {isMax ? 'Укажите полную ссылку на профиль, чат или сайт.' : 'Ссылка на ваш Telegram-профиль или чат — клиент напишет напрямую.'}
               </p>
             </div>
           </div>
@@ -492,7 +511,7 @@ export function BroadcastComposerForm({
           <div className="mt-2.5">
             {tariffs.length === 0 ? (
               <p className="rounded-xl border border-border bg-muted/40 px-3 py-2.5 text-meta text-fg-tertiary">
-                Тарифов с ссылкой оплаты нет. Добавьте их в сценарии — блок «Оплата».
+                Тарифов нет. Добавьте их в сценарии в блоке «Оплата».
               </p>
             ) : (
               <ul className="space-y-2">
@@ -534,7 +553,7 @@ export function BroadcastComposerForm({
                           </span>
                           {disabled ? (
                             <span className="mt-0.5 block text-micro text-warning">
-                              нет ссылки оплаты — добавьте в сценарии
+                              тариф недоступен для этой рассылки
                             </span>
                           ) : null}
                         </span>

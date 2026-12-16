@@ -12,7 +12,6 @@ from services.payment_fulfillment import process_client_payment_fulfillment
 from services.payment_webhook import (
     PaymentProviderUnavailable,
     PaymentWebhookError,
-    extend_subscription_access,
     verify_payment_notification,
 )
 
@@ -55,9 +54,8 @@ async def reconcile_yookassa_client_payment(
     ):
         return False
 
-    newly_paid = False
     if payment.status != "succeeded":
-        payment, newly_paid = await mark_client_payment_succeeded(
+        payment, _ = await mark_client_payment_succeeded(
             payment_id=payment.id,
             bot_id=payment.bot_id,
             provider=verified.provider,
@@ -74,8 +72,6 @@ async def reconcile_yookassa_client_payment(
 
     snapshot = payment.tariff_snapshot if isinstance(payment.tariff_snapshot, dict) else {}
     if snapshot.get("payment_type") == "recurring" or snapshot.get("paymentType") == "recurring":
-        if newly_paid and getattr(payment.bot, "platform", None) != "max":
-            await extend_subscription_access(payment.id)
         await create_subscription_from_payment(
             payment=payment,
             binding_id=(

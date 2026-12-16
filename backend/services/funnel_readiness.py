@@ -11,7 +11,7 @@ from html import unescape
 import re
 from typing import Any, Iterable
 
-from services.manager_link import build_manager_deep_link
+from services.manager_link import build_manager_contact_link
 
 
 START_NODE_ID = "start"
@@ -64,6 +64,7 @@ def evaluate_funnel_readiness(
     has_payment_credentials: bool,
     connected_chat_ids: set[str] | None = None,
     bot_tariffs: list[Any] | None = None,
+    platform: str = "telegram",
 ) -> FunnelReadiness:
     """Validate all conditions required to make a bot public.
 
@@ -176,7 +177,8 @@ def evaluate_funnel_readiness(
             )
             if invoice_length > invoice_max_length:
                 reasons.append(
-                    f"Сократите текст счёта или описание: {label} не помещается в сообщение Telegram."
+                    f"Сократите текст счёта или описание: {label} не помещается в сообщение "
+                    f"{'MAX' if platform == 'max' else 'Telegram'}."
                 )
             has_delivery = tariff.get("hasDelivery", tariff.get("has_delivery", True))
             deliverables = tariff.get("deliverables")
@@ -238,12 +240,16 @@ def evaluate_funnel_readiness(
     if mode in {"application", "hybrid"}:
         manager_text = _text(_node_value(payment, "manager_text", "managerText"))
         manager_url = _text(_node_value(payment, "manager_url", "managerUrl"))
-        if not manager_text:
-            reasons.append("Добавьте текст для обращения к менеджеру.")
-        if manager_url and not build_manager_deep_link(manager_url, manager_text or "черновик"):
-            reasons.append("Укажите корректную ссылку на публичный Telegram username менеджера.")
-        elif not manager_url:
-            reasons.append("Добавьте ссылку на Telegram менеджера.")
+        if platform == "max":
+            if not build_manager_contact_link(manager_url, platform=platform):
+                reasons.append("Укажите полную ссылку на менеджера в MAX (http:// или https://).")
+        else:
+            if not manager_text:
+                reasons.append("Добавьте текст для обращения к менеджеру.")
+            if manager_url and not build_manager_contact_link(manager_url, manager_text or "черновик"):
+                reasons.append("Укажите корректную ссылку на публичный Telegram username менеджера.")
+            elif not manager_url:
+                reasons.append("Добавьте ссылку на Telegram менеджера.")
     if mode == "hybrid":
         for node, _title in message_nodes:
             if node and not _text(_node_value(node, "button_text2", "buttonText2")):
@@ -401,7 +407,8 @@ def format_readiness_errors(reasons: Iterable[str], header: str = "Нельзя 
 
     # 4. Менеджер
     if any("менеджер" in r.lower() for r in reasons_list) and not any("вторую кнопку" in r for r in reasons_list):
-        lines.append("Менеджер: укажите ссылку и текст обращения.")
+        max_reason = next((r for r in reasons_list if "на менеджера в MAX" in r), None)
+        lines.append(max_reason or "Менеджер: укажите ссылку и текст обращения.")
 
     # 5. Остальные причины
     handled_keywords = [

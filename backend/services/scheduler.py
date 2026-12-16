@@ -21,7 +21,7 @@ from services.security import crypto
 from loggers import logger
 from keyboard.user_kb import *
 from services.funnel_message import send_funnel_node_message
-from services.manager_link import build_manager_deep_link
+from services.manager_link import build_manager_contact_link
 from database.requests.billing_rq import (
     get_last_paid_amount,
     get_users_due_for_subscription_renewal,
@@ -360,7 +360,8 @@ async def reconcile_published_bot_webhooks_job():
                     f"{TG_WEBHOOK_URL.rstrip('/')}/webhook/bots/{bot_config.id}"
                 )
                 info = await bot.get_webhook_info()
-                if info.url == expected_url:
+                allowed_updates = getattr(info, "allowed_updates", None) or []
+                if info.url == expected_url and set(allowed_updates) == set(CLIENT_BOT_ALLOWED_UPDATES):
                     return
 
                 from urllib.parse import urlsplit
@@ -522,9 +523,10 @@ async def send_bot_reminders(bot_id: int, tasks: list[ScheduledTask]) -> list[di
                 mode = payment_node.get("paymentMode") or payment_node.get("payment_mode") or "auto"
                 primary_text = node.get("buttonText") or node.get("button_text") or "Продолжить"
                 secondary_text = node.get("buttonText2") or node.get("button_text2") or "Связаться с менеджером"
-                manager_url = build_manager_deep_link(
+                manager_url = build_manager_contact_link(
                     payment_node.get("managerUrl") or payment_node.get("manager_url"),
                     payment_node.get("managerText") or payment_node.get("manager_text"),
+                    platform="max" if is_max else "telegram",
                 )
                 if is_max:
                     content = node.get("content") or ""
@@ -592,104 +594,40 @@ async def send_bot_reminders(bot_id: int, tasks: list[ScheduledTask]) -> list[di
 
 async def expire_chat_access_grants_job():
     """Отзыв доступа в каналы при окончании срока подписки лида."""
-    from database.requests.chat_access_rq import (
-        get_expired_chat_access_grants,
-        mark_chat_access_grant_revoked,
-    )
-    from database.requests.client_payment_rq import get_client_payment
+    from database.requests.chat_access_rq import get_expired_chat_access_grants
     from database.requests.bot_rq import get_bot_by_id
+    from services.chat_access import expire_telegram_chat_grant
+    from services.max_access import revoke_max_grant
 
     grants = await get_expired_chat_access_grants(limit=50)
-    if not grants:
-        return
-
-    now = datetime.now(timezone.utc)
     semaphore = asyncio.Semaphore(5)
 
-    async def _process_expired_grant(grant):
+    async def process(grant):
         async with semaphore:
             try:
-                # If grant expires_at was renewed and is now in the future, skip
                 if grant.invite_link.startswith("max:"):
-                    from services.max_access import revoke_max_grant
                     await revoke_max_grant(grant)
                     return
-                if grant.expires_at and grant.expires_at > now:
-                    return
-
-                payment = await get_client_payment(grant.client_payment_id)
-                tariff_name = "Тариф"
-                if payment and payment.tariff_snapshot:
-                    tariff_name = payment.tariff_snapshot.get("name") or "Тариф"
-
                 bot_config = await get_bot_by_id(grant.bot_id)
-                if not bot_config:
-                    await mark_chat_access_grant_revoked(grant.id)
-                    return
-
-                token = crypto.decrypt(bot_config.bot_token_enc)
+                if not bot_config or not bot_config.bot_token_enc:
+                    raise RuntimeError("Бот Telegram для отзыва доступа недоступен.")
                 bot = Bot(
-                    token=token,
-                    session=shared_scheduler_session,
+                    token=crypto.decrypt(bot_config.bot_token_enc), session=shared_scheduler_session,
                     default=DefaultBotProperties(parse_mode=ParseMode.HTML),
                 )
-
-                lead = payment.lead if payment else None
-                if not lead:
-                    async with async_session() as session:
-                        lead = await session.get(Lead, grant.lead_id)
-
-                if lead:
-                    try:
-                        target_chat_id = int(grant.chat_id)
-                    except (ValueError, TypeError):
-                        target_chat_id = grant.chat_id
-
-                    try:
-                        await bot.ban_chat_member(
-                            chat_id=target_chat_id,
-                            user_id=lead.telegram_id,
-                            until_date=60,
-                        )
-                        await bot.unban_chat_member(
-                            chat_id=target_chat_id,
-                            user_id=lead.telegram_id,
-                            only_if_banned=True,
-                        )
-                    except Exception as exc:
-                        logger.warning(
-                            "Не удалось исключить пользователя %s из чата %s: %s",
-                            lead.telegram_id,
-                            grant.chat_id,
-                            exc,
-                        )
-
+                removed_user = await expire_telegram_chat_grant(bot, grant)
+                if removed_user:
                     try:
                         await bot.send_message(
-                            chat_id=lead.telegram_id,
-                            text=(
-                                f"⌛️ <b>Срок действия вашей подписки на «{escape(str(tariff_name))}» истёк.</b>\n"
-                                "Доступ к закрытому каналу приостановлен. Чтобы возобновить доступ, вы можете оформить подписку заново в меню бота."
-                            ),
+                            chat_id=removed_user,
+                            text="⌛️ Срок действия подписки истёк. Чтобы вернуть доступ, оформите её заново в меню бота.",
                         )
-                    except Exception as exc:
-                        logger.warning(
-                            "Не удалось отправить уведомление об окончании подписки %s: %s",
-                            lead.telegram_id,
-                            exc,
-                        )
+                    except Exception:
+                        logger.warning("Не удалось уведомить об истечении доступа: grant_id=%s", grant.id)
+            except Exception:
+                logger.warning("Отзыв доступа не подтверждён, будет повторён: grant_id=%s", grant.id)
 
-                await mark_chat_access_grant_revoked(grant.id)
-                logger.info(
-                    "Отозван доступ по истекшей подписке: grant_id=%s, bot_id=%s, lead=%s",
-                    grant.id,
-                    grant.bot_id,
-                    lead.telegram_id if lead else grant.lead_id,
-                )
-            except Exception as e:
-                logger.error("Ошибка при отзыве гранта %s: %s", grant.id, e)
-
-    await asyncio.gather(*[_process_expired_grant(g) for g in grants])
+    await asyncio.gather(*(process(grant) for grant in grants))
 
 
 async def renew_client_recurring_subscriptions_job():

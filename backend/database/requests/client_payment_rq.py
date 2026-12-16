@@ -545,7 +545,9 @@ async def get_due_yookassa_payment_reconciliation_ids(
 
 
 async def get_lead_subscriptions(bot_id: int, lead_id: int) -> list[ClientPayment]:
-    """Return all succeeded recurring payments for a lead in a bot, newest first."""
+    """Return recurring receipts with the actual Subscription state on the original."""
+    from database.models import Subscription
+
     async with async_session() as session:
         rows = list(
             (
@@ -560,15 +562,31 @@ async def get_lead_subscriptions(bot_id: int, lead_id: int) -> list[ClientPaymen
                 )
             ).all()
         )
-        return [
-            p
-            for p in rows
-            if isinstance(p.tariff_snapshot, dict)
-            and (
-                p.tariff_snapshot.get("payment_type") == "recurring"
-                or p.tariff_snapshot.get("paymentType") == "recurring"
-            )
-        ]
+        states = {
+            payment_id: (status, snapshot)
+            for payment_id, status, snapshot in (await session.execute(
+                select(Subscription.initial_payment_id, Subscription.status, Subscription.tariff_snapshot)
+                .where(Subscription.bot_id == bot_id, Subscription.lead_id == lead_id)
+                .order_by(Subscription.created_at.asc())
+            )).all()
+        }
+    recurring = []
+    for payment in rows:
+        snapshot = payment.tariff_snapshot
+        if not isinstance(snapshot, dict) or not {"recurring", "subscription"}.intersection(
+            (snapshot.get("payment_type"), snapshot.get("paymentType"))
+        ):
+            continue
+        if payment.id in states:
+            status, state_snapshot = states[payment.id]
+            # Rows are detached. This is the display projection, not a DB write.
+            payment.tariff_snapshot = {
+                **snapshot,
+                "auto_renew": status in ("active", "past_due")
+                              and (state_snapshot or {}).get("auto_renew", True) is True,
+            }
+        recurring.append(payment)
+    return recurring
 
 
 async def cancel_client_payment_subscription(
@@ -612,7 +630,7 @@ async def cancel_client_payment_subscription(
                 Subscription.bot_id == bot_id,
                 Subscription.lead_id == lead_id,
                 Subscription.tariff_id == payment.tariff_id,
-                Subscription.status.in_(("active", "past_due")),
+                Subscription.status.in_(("active", "past_due", "failed")),
             )
             .order_by(Subscription.created_at.desc())
             .with_for_update(of=Subscription)
