@@ -38,14 +38,23 @@ async def start_command_handler(message: Message, command: CommandObject | None 
         return
 
     if user is not None:
-        text = "Откройте своих ботов или продолжите настройку черновика."
-    else:
-        text = (
-            "<b>Добро пожаловать в BotFlow</b>\n\n"
-            "Создайте бота для Telegram или MAX: настройте сообщения и кнопки, "
-            "добавьте тарифы и выберите, как принимать заказы."
+        await message.answer(
+            "Откройте своих ботов или продолжите настройку черновика.",
+            reply_markup=main_open_button(help_button=True),
         )
-    await message.answer(text, parse_mode="HTML", reply_markup=main_open_button(help_button=True))
+        return
+
+    await message.answer(
+        "<b>Добро пожаловать в BotFlow</b>\n\n"
+        "Соберите бота для Telegram или MAX. Покажите товары или услуги и выберите способ "
+        "приёма заказов: через менеджера или с онлайн-оплатой.\n\n"
+        "1. Подключите своего бота.\n"
+        "2. Настройте сообщения, кнопки и тарифы.\n"
+        "3. Проверьте сценарий и запустите бота.\n\n"
+        "Нажмите «Открыть BotFlow». В конструкторе можно создать черновик и настроить его до запуска.",
+        parse_mode="HTML",
+        reply_markup=main_open_button(),
+    )
 
 
 @main_bot_router.callback_query(F.data == "main_video_learning")

@@ -18,8 +18,13 @@ async def test_first_and_returning_start_offer_direct_botflow_and_truthful_help(
     await main_bot.start_command_handler(message)
     first = message.answer.await_args
     texts = [button.text for row in first.kwargs["reply_markup"].inline_keyboard for button in row]
-    assert texts == ["Открыть BotFlow", "Как начать"]
+    assert texts == ["Открыть BotFlow"]
     assert "Telegram или MAX" in first.args[0]
+    assert "через менеджера или с онлайн-оплатой" in first.args[0]
+    assert "1. Подключите" in first.args[0]
+    assert "2. Настройте" in first.args[0]
+    assert "3. Проверьте" in first.args[0]
+    assert "черновик" in first.args[0]
     assert "видео" not in first.args[0]
     assert first.kwargs["reply_markup"].inline_keyboard[0][0].web_app.url.startswith("https://")
     create.assert_awaited_once_with(42)
@@ -28,6 +33,9 @@ async def test_first_and_returning_start_offer_direct_botflow_and_truthful_help(
     returning = message.answer.await_args
     assert "Откройте своих ботов" in returning.args[0]
     assert len(returning.args[0]) < len(first.args[0])
+    assert [b.text for row in returning.kwargs["reply_markup"].inline_keyboard for b in row] == [
+        "Открыть BotFlow", "Как начать",
+    ]
     create.assert_awaited_once()
 
 
