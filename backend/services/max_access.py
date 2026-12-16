@@ -1,6 +1,7 @@
 """Paid MAX group membership. Serialize changes per customer across workers."""
 
 from datetime import datetime, timezone
+from urllib.parse import urlsplit
 
 from sqlalchemy import or_, select
 
@@ -103,23 +104,48 @@ async def _grant_group(api, payment, chat_id):
 
 
 async def deliver_max_payment(payment):
-    items = delivery_items(payment.tariff_snapshot)
-    groups = {str(d.get("chatId") or d.get("chat_id")) for d in items if d.get("type") == "group"}
-    if any(d.get("type") not in ("group", "link", "text") for d in items):
-        raise ValueError("Тип выдачи не поддерживается в MAX.")
+    snapshot = payment.tariff_snapshot
+    auto_delivery = snapshot.get("has_delivery", snapshot.get("hasDelivery", True))
+    items = delivery_items(snapshot) if auto_delivery else []
+    groups = set()
+    materials = []
+    if auto_delivery and not items:
+        raise ValueError("В тарифе не указан способ автоматической выдачи.")
+    for item in items:
+        kind = item.get("type") if isinstance(item, dict) else None
+        if kind == "group":
+            chat_id = str(item.get("chatId") or item.get("chat_id") or "").strip()
+            if not chat_id:
+                raise ValueError("В тарифе не указана группа MAX.")
+            groups.add(chat_id)
+        elif kind == "text":
+            text = str(item.get("content") or "")
+            if not text.strip():
+                raise ValueError("В тарифе не указан текст для выдачи.")
+            materials.append(text)
+        elif kind == "link":
+            link = str(item.get("url") or item.get("content") or "").strip()
+            parsed = urlsplit(link)
+            if parsed.scheme not in ("http", "https") or not parsed.netloc:
+                raise ValueError("В тарифе не указана действительная ссылка.")
+            materials.append(link)
+        else:
+            raise ValueError("Тип выдачи не поддерживается в MAX.")
     api = await max_client(payment.bot_id)
-    renewed = payment.tariff_snapshot.get("is_recurring_renewal")
-    lines = ["Подписка продлена." if renewed else "Оплата подтверждена.",
-             str(payment.tariff_snapshot.get("name") or "Тариф")]
+    if payment.provider == "free":
+        heading = "Бесплатный тариф оформлен."
+    elif snapshot.get("is_recurring_renewal"):
+        heading = "Оплата за продление подтверждена."
+    else:
+        heading = "Оплата подтверждена."
+    lines = [heading, f"Тариф: {snapshot.get('name') or snapshot.get('title') or 'Тариф'}"]
     if groups:
         await verify_groups(payment.bot, groups)
         for chat_id in sorted(groups):
             await _grant_group(api, payment, chat_id)
-        lines.append("Доступ к группам MAX подтверждён.")
-    for item in items:
-        if item.get("type") in ("text", "link"):
-            lines.append(str(item.get("content") or item.get("url") or ""))
-    await api.send_message(payment.lead.telegram_id, "\n".join(lines))
+        group = "группе" if len(groups) == 1 else "группах"
+        lines.append(f"Участие в {group} подтверждено.")
+    await api.send_message(payment.lead.telegram_id, "\n".join(lines + materials))
 
 
 async def revoke_max_grant(grant):

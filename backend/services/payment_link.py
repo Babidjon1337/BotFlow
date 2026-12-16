@@ -7,7 +7,7 @@ import uuid
 import httpx
 from services.messenger_urls import bot_link, payment_callback
 from typing import Any, Optional
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlsplit
 from prodamuspy import ProdamusPy
 from database.models import BotConfig, ClientPayment
 from database.requests.client_payment_rq import set_client_payment_provider_id
@@ -769,7 +769,7 @@ async def send_success_message(
         token = crypto.decrypt(bot_config.bot_token_enc)
         funnel_schema = bot_config.funnel_schema
         node_success = None
-
+        require_documents = False
         if isinstance(funnel_schema, dict):
             nodes = funnel_schema.get("nodes")
             if isinstance(nodes, list):
@@ -781,10 +781,18 @@ async def send_success_message(
                     ),
                     None,
                 )
-                if tariff_snapshot:
+                no_auto_delivery = tariff_snapshot is not None and not tariff_snapshot.get(
+                    "has_delivery", tariff_snapshot.get("hasDelivery", True)
+                )
+                if no_auto_delivery:
+                    is_free = getattr(client_payment, "provider", None) == "free"
+                    node_success = configured_success or {
+                        "content": "Бесплатный тариф оформлен." if is_free else "Оплата подтверждена.",
+                    }
+                elif tariff_snapshot:
                     tariff = tariff_snapshot
-                    is_free = (client_payment and getattr(client_payment, "provider", "") == "free") or (float(tariff.get("price", 0) or 0) <= 0)
-                    header_text = "✅ <b>Доступ успешно получен!</b>" if is_free else "✅ <b>Оплата успешно получена!</b>"
+                    is_free = getattr(client_payment, "provider", None) == "free"
+                    header_text = "<b>Бесплатный тариф оформлен.</b>" if is_free else "<b>Оплата подтверждена.</b>"
                     deliverables = tariff.get("deliverables")
                     if not deliverables and client_payment and getattr(client_payment, "tariff_id", None):
                         try:
@@ -797,8 +805,10 @@ async def send_success_message(
                     from aiogram.types import InlineKeyboardMarkup, InlineKeyboardButton
 
                     items: list[dict] = []
-                    if deliverables and isinstance(deliverables, list) and len(deliverables) > 0:
-                        items = [d for d in deliverables if isinstance(d, dict)]
+                    if deliverables:
+                        if not isinstance(deliverables, list) or not all(isinstance(d, dict) for d in deliverables):
+                            raise PaymentDeliveryError("Настройки выдачи тарифа неполные.")
+                        items = deliverables
                     else:
                         legacy_type = tariff.get("action_type") or tariff.get("actionType", "text")
                         legacy_data = tariff.get("action_data") or tariff.get("actionData", "")
@@ -815,124 +825,85 @@ async def send_success_message(
                             elif legacy_type == "text":
                                 items.append({"type": "text", "content": str(legacy_data)})
 
-                    has_delivery = tariff.get("has_delivery", tariff.get("hasDelivery", True))
-                    if has_delivery and not items:
-                        logger.error(
-                            "The tariff delivery is empty for bot %s, payment %s",
-                            bot_config.id,
-                            client_payment.id if client_payment else "none",
-                        )
-                        try:
-                            from services.billing_notifications import notify_billing_user
-                            await notify_billing_user(
-                                bot_config.owner.telegram_id,
-                                "⚠️ Пользователь оформил доступ, но в настройках тарифа не указано, что именно нужно выдать (пустое поле). Свяжитесь с клиентом вручную.",
-                            )
-                        except Exception:
-                            pass
-                        node_success = {
-                            "content": f"{header_text}\n\nК сожалению, произошла заминка: в системе не настроена автоматическая выдача для этого тарифа. Администратор уже уведомлен об этом и свяжется с вами в ближайшее время."
-                        }
-                    elif items:
+                    # A receipt, a generic success node or a marketing photo is not
+                    # the deliverable promised by this payment snapshot.
+                    if not items:
+                        raise PaymentDeliveryError("В тарифе не указан способ автоматической выдачи.")
+                    else:
                         chat_items = [d for d in items if d.get("type") in ("channel", "group")]
                         link_items = [d for d in items if d.get("type") == "link"]
                         file_items = [d for d in items if d.get("type") == "file"]
                         text_items = [d for d in items if d.get("type") == "text"]
+                        if len(chat_items) + len(link_items) + len(file_items) + len(text_items) != len(items):
+                            raise PaymentDeliveryError("Тариф содержит неподдерживаемый тип выдачи.")
 
                         buttons: list[list[InlineKeyboardButton]] = []
-                        media_file_id = None
-                        media_type = None
-                        chat_error = None
 
                         # 1. Process Telegram Channels and Groups
-                        if chat_items and client_payment:
-                            from services.chat_access import issue_paid_chat_invites_map, ChatAccessError
-                            try:
-                                invite_links = await issue_paid_chat_invites_map(
-                                    bot_config=bot_config,
-                                    payment=client_payment,
-                                    tariff=tariff,
-                                    http_session=http_session,
+                        if chat_items:
+                            if client_payment is None:
+                                raise PaymentDeliveryError("Не найден платёж для выдачи приглашения.")
+                            from services.chat_access import issue_paid_chat_invites_map
+                            invite_links = await issue_paid_chat_invites_map(
+                                bot_config=bot_config,
+                                payment=client_payment,
+                                tariff=tariff,
+                                http_session=http_session,
+                            )
+                            for i, d in enumerate(chat_items):
+                                chat_key = str(d.get("chatId") or d.get("chat_id") or "").strip()
+                                link = invite_links.get(chat_key)
+                                if not link:
+                                    raise PaymentDeliveryError("Telegram не выдал приглашение в один из чатов.")
+                                default = "Вступить в канал" if d.get("type") == "channel" else "Вступить в чат"
+                                label = (d.get("title") or "").strip() or (
+                                    f"{default} {i + 1}" if len(chat_items) > 1 else default
                                 )
-                                for i, d in enumerate(chat_items):
-                                    chat_key = str(d.get("chatId") or d.get("chat_id") or "").strip()
-                                    lnk = invite_links.get(chat_key)
-                                    if not lnk:
-                                        continue
-                                    d_title = (d.get("title") or "").strip()
-                                    d_type = d.get("type")
-                                    icon = "📢" if d_type == "channel" else "💬"
-                                    if d_title:
-                                        btn_text = d_title if d_title.startswith(("📢", "💬", "👥", "👉", "🔗", "✨")) else f"{icon} {d_title}"
-                                    else:
-                                        if d_type == "channel":
-                                            btn_text = f"📢 Вступить в канал {i + 1}" if len(chat_items) > 1 else "📢 Вступить в канал"
-                                        else:
-                                            btn_text = f"💬 Вступить в чат {i + 1}" if len(chat_items) > 1 else "💬 Вступить в закрытый чат"
-                                    buttons.append([InlineKeyboardButton(text=btn_text, url=lnk)])
-                                if invite_links:
-                                    buttons.append([InlineKeyboardButton(
-                                        text="Получить новую ссылку", callback_data=f"refresh_chat:{client_payment.id}",
-                                    )])
-                            except ChatAccessError as exc:
-                                logger.error(
-                                    "Не удалось выдать доступ в чат: bot_id=%s, payment_id=%s, error=%s",
-                                    bot_config.id,
-                                    client_payment.id,
-                                    exc,
-                                )
-                                chat_error = exc
-                                try:
-                                    from services.billing_notifications import notify_billing_user
-                                    await notify_billing_user(
-                                        bot_config.owner.telegram_id,
-                                        f"⚠️ Клиент оформил доступ, но не удалось создать инвайт в закрытый чат.\nОшибка: {exc}\nСвяжитесь с клиентом вручную, чтобы выдать доступ.",
-                                    )
-                                except Exception:
-                                    pass
+                                buttons.append([InlineKeyboardButton(text=label, url=link)])
+                            buttons.append([InlineKeyboardButton(
+                                text="Получить новую ссылку", callback_data=f"refresh_chat:{client_payment.id}",
+                            )])
 
                         # 2. Process Links (external links, websites, Notion, etc.) - ALWAYS in buttons!
                         for d in link_items:
                             l_url = (d.get("url") or d.get("linkUrl") or "").strip()
-                            if l_url:
-                                l_title = (d.get("title") or "").strip()
-                                if l_title:
-                                    btn_text = l_title if l_title.startswith(("🔗", "👉", "🌐", "💻", "📚", "✨")) else f"🔗 {l_title}"
-                                else:
-                                    btn_text = "🔗 Открыть доступ"
-                                buttons.append([InlineKeyboardButton(text=btn_text, url=l_url)])
+                            parsed = urlsplit(l_url)
+                            if parsed.scheme not in ("http", "https") or not parsed.netloc:
+                                raise PaymentDeliveryError("В тарифе не указана действительная ссылка.")
+                            l_title = (d.get("title") or "").strip() or "Открыть доступ"
+                            buttons.append([InlineKeyboardButton(text=l_title, url=l_url)])
 
                         # 3. Process Files
                         delivery_doc_assets: list[dict[str, Any]] = []
                         for d in file_items:
                             f_path = (d.get("filePath") or d.get("file_path") or d.get("url") or d.get("fileId") or "").strip()
-                            if f_path:
-                                if f_path.startswith(("http://", "https://")):
-                                    f_title = (d.get("title") or "Скачать файл").strip()
-                                    buttons.append([InlineKeyboardButton(text=f"📥 {f_title}", url=f_path)])
-                                else:
-                                    delivery_doc_assets.append({
-                                        "mediaFileId": f_path,
-                                        "mediaType": "document",
-                                        "fileName": d.get("fileName") or d.get("title") or "document",
-                                    })
+                            if not f_path:
+                                raise PaymentDeliveryError("В тарифе не указан файл для выдачи.")
+                            if f_path.startswith(("http://", "https://")):
+                                f_title = (d.get("title") or "Скачать файл").strip()
+                                buttons.append([InlineKeyboardButton(text=f"📥 {f_title}", url=f_path)])
+                            else:
+                                delivery_doc_assets.append({
+                                    "mediaFileId": f_path,
+                                    "mediaType": "document",
+                                    "fileName": d.get("fileName") or d.get("title") or "document",
+                                })
 
                         title = str(tariff.get("name") or tariff.get("title") or "Тариф")
-                        content_lines = [f"{header_text}\n\nДоступ к «{title}» активирован."]
+                        content_lines = [f"{header_text}\nТариф: <b>{html.escape(title)}</b>"]
                         if tariff.get("description"):
                             content_lines.append(f"\n{tariff.get('description')}")
-                        if buttons or file_items:
-                            content_lines.append("Все доступы и материалы открыты по кнопкам ниже 👇")
-                        if chat_items and not chat_error:
+                        if chat_items:
                             content_lines.append(
-                                "\n<i>Подайте заявку с аккаунта покупателя. Приглашение действует до 30 минут. "
-                                "Если срок ссылки истёк, нажмите «Получить новую ссылку».</i>"
+                                "\nПодайте заявку с аккаунта покупателя. Приглашение действует до 30 минут. "
+                                "Если срок ссылки истёк, нажмите «Получить новую ссылку»."
                             )
-                        elif chat_error and not buttons:
-                            content_lines.append("\nК сожалению, произошла небольшая заминка при генерации ссылки на чат. Администратор уже уведомлен и свяжется с вами!")
-
                         if text_items:
-                            content_lines.append("\n" + "\n".join(str(t.get("content", "")) for t in text_items if t.get("content")))
+                            contents = [str(d.get("content") or "") for d in text_items]
+                            if any(not value.strip() for value in contents):
+                                raise PaymentDeliveryError("В тарифе не указан текст для выдачи.")
+                            content_lines.append("\n" + "\n".join(contents))
+                        require_documents = bool(delivery_doc_assets)
 
                         raw_tariff_assets = list(tariff.get("media_assets") or tariff.get("mediaAssets") or [])
                         if not raw_tariff_assets and tariff.get("media_file_id"):
@@ -976,12 +947,16 @@ async def send_success_message(
                                 reply_markup = InlineKeyboardMarkup(
                                     inline_keyboard=[[InlineKeyboardButton(text="🔗 Открыть доступ", url=str(action_data))]]
                                 )
-                                content_text = f"✅ <b>Оплата успешно получена!</b>\n\nДоступ к «{tariff.get('name', 'Тариф')}» активирован.\nНажмите кнопку ниже, чтобы открыть доступ:"
+                                content_text = (
+                                    f"<b>Оплата подтверждена.</b>\nТариф: {html.escape(str(tariff.get('name') or 'Тариф'))}"
+                                    "\nМатериал по кнопке ниже."
+                                )
                             elif action_type in ["link", "text"] and action_data:
                                 content_text = f"✅ <b>Оплата успешно получена!</b>\n\nВаш доступ ({tariff.get('name', 'Тариф')}):\n{action_data}"
                             else:
                                 content_text = "✅ <b>Оплата успешно получена!</b>"
 
+                            require_documents = action_type == "file" and bool(action_data)
                             node_success = {
                                 "content": content_text,
                                 "media_file_id": (
@@ -1050,8 +1025,9 @@ async def send_success_message(
                     if isinstance(node_success, dict)
                     else None
                 ),
+                require_documents=require_documents,
             )
-            logger.info(f"✅ Сообщение об успехе отправлено {telegram_id}")
+            logger.info(f"✅ Сообщение о подтверждённой оплате отправлено {telegram_id}")
             return
         raise PaymentDeliveryError("В оплаченном тарифе нет контента для выдачи.")
 
