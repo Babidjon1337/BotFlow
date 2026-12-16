@@ -178,7 +178,7 @@ async def _show_subscriptions(send, bot_config, lead, action):
             await send("Подписка не найдена.")
             return
         notice = (
-            "Автосписание отключено. Доступ сохранится до конца оплаченного периода."
+            "Автосписание отключено. Уже оплаченный период не изменился."
             if command == "cancel_sub"
             else "Автосписание включено."
         )
@@ -301,7 +301,7 @@ async def _send_payment(send, bot_config, lead, payment, http_session):
     provider = payment.provider
     if provider == "free":
         if payment.fulfillment_status == "succeeded":
-            await send("Вы уже получили доступ по этому тарифу.")
+            await send("Бесплатный тариф уже оформлен.")
             return
         if payment.status != "succeeded":
             await mark_client_payment_succeeded(

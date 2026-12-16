@@ -1,6 +1,7 @@
 """Core execution service for automated and manual recurring subscription charges."""
 
 from datetime import datetime, timezone
+from html import escape
 import logging
 from typing import Optional, Union
 import uuid
@@ -81,11 +82,7 @@ async def execute_recurring_charge(
         return False, "Списание для этого периода уже находится в обработке."
 
     # Execute charge via provider abstraction
-    tariff_title = (
-        snapshot.get("name")
-        or snapshot.get("title")
-        or "Тариф"
-    )
+    tariff_title = escape(str(snapshot.get("name") or snapshot.get("title") or "Тариф"))
 
     try:
         provider = get_payment_provider(subscription.provider)
@@ -121,10 +118,10 @@ async def execute_recurring_charge(
                 await bot.send_message(
                     chat_id=subscription.user_id,
                     text=(
-                        f"✅ <b>Подписка успешно продлена!</b>\n\n"
-                        f"Тариф: <b>{tariff_title}</b>\n"
-                        f"Сумма: <b>{subscription.amount:,.0f} {subscription.currency}</b>\n"
-                        "Оплаченный период продлён. Управление доступом: /sub."
+                        f"<b>Подписка продлена</b>\n"
+                        f"Тариф: {tariff_title}\n"
+                        f"Сумма: {subscription.amount:.2f} {escape(subscription.currency)}\n"
+                        "Посмотреть подписку и настроить автосписание: /sub."
                     ),
                 )
                 await bot.session.close()
@@ -152,45 +149,36 @@ async def execute_recurring_charge(
             error_message=charge_result.error_message,
         )
 
-        if updated_sub.status == "failed":
-            # Expiry worker revokes actual chat membership after paid-through;
-            # never set a DB-only revoked status here.
-            if subscription.user_id and bot_config.bot_token_enc:
+        # Only the expiry worker can confirm removal from a chat.
+        # A concurrent cancellation also prevents promising another attempt.
+        if updated_sub.status in {"failed", "past_due"} and subscription.user_id and bot_config.bot_token_enc:
+            if updated_sub.status == "failed":
+                message = (
+                    f"<b>Не удалось продлить подписку</b>\n"
+                    f"Автосписание за «{tariff_title}» не прошло после нескольких попыток. "
+                    "Проверьте подписку в /sub."
+                )
+            else:
+                message = f"<b>Автосписание не прошло</b>\nТариф: {tariff_title}. "
+                next_charge = updated_sub.next_charge_at
+                if next_charge:
+                    if next_charge.tzinfo is None:
+                        next_charge = next_charge.replace(tzinfo=timezone.utc)
+                    date = next_charge.astimezone(timezone.utc).strftime("%d.%m.%Y %H:%M UTC")
+                    message += f"Следующая попытка запланирована на {date}. "
+                message += "Проверьте подписку в /sub."
+            try:
+                from aiogram import Bot
+                from aiogram.client.default import DefaultBotProperties
+
+                token = crypto.decrypt(bot_config.bot_token_enc)
+                bot = Bot(token=token, default=DefaultBotProperties(parse_mode="HTML"))
                 try:
-                    from aiogram import Bot
-                    from aiogram.client.default import DefaultBotProperties
-                    token = crypto.decrypt(bot_config.bot_token_enc)
-                    bot = Bot(token=token, default=DefaultBotProperties(parse_mode="HTML"))
-                    await bot.send_message(
-                        chat_id=subscription.user_id,
-                        text=(
-                            f"❌ <b>Подписка не была продлена</b>\n\n"
-                            f"Не удалось списать оплату за тариф «{tariff_title}» после нескольких попыток. "
-                            f"Доступ к закрытым материалам и чатам приостановлен."
-                        ),
-                    )
+                    await bot.send_message(chat_id=subscription.user_id, text=message)
+                finally:
                     await bot.session.close()
-                except Exception as e:
-                    logger.warning("Не удалось отправить клиенту уведомление об отмене: %s", e)
-        else:
-            # Past due -> retry tomorrow
-            if subscription.user_id and bot_config.bot_token_enc:
-                try:
-                    from aiogram import Bot
-                    from aiogram.client.default import DefaultBotProperties
-                    token = crypto.decrypt(bot_config.bot_token_enc)
-                    bot = Bot(token=token, default=DefaultBotProperties(parse_mode="HTML"))
-                    await bot.send_message(
-                        chat_id=subscription.user_id,
-                        text=(
-                            f"⚠️ <b>Не удалось продлить подписку</b>\n\n"
-                            f"Списание за тариф «{tariff_title}» на сумму {subscription.amount:,.0f} {subscription.currency} отклонено банком. "
-                            f"Пожалуйста, пополните баланс карты. Мы повторим попытку завтра."
-                        ),
-                    )
-                    await bot.session.close()
-                except Exception as e:
-                    logger.warning("Не удалось отправить клиенту предупреждение: %s", e)
+            except Exception:
+                logger.warning("Не удалось отправить уведомление о неуспешном продлении: %s", subscription.id)
 
         logger.warning(
             "Не удалось списать оплату по подписке %s: %s (статус: %s)",

@@ -160,7 +160,9 @@ async def test_owner_notification_closes_only_its_owned_telegram_session(monkeyp
     monkeypatch.setattr("services.payment_fulfillment.MAIN_BOT_TOKEN", "test-token")
     monkeypatch.setattr(
         "services.payment_fulfillment.get_bot_by_id",
-        AsyncMock(return_value=SimpleNamespace(owner=SimpleNamespace(telegram_id=9), display_name="Demo")),
+        AsyncMock(return_value=SimpleNamespace(
+            owner=SimpleNamespace(telegram_id=9), display_name="Demo", platform="telegram",
+        )),
     )
     monkeypatch.setattr("services.payment_fulfillment.Bot", lambda **kwargs: telegram_bot)
 
@@ -170,6 +172,8 @@ async def test_owner_notification_closes_only_its_owned_telegram_session(monkeyp
         tariff_snapshot={"name": "Вип"},
         amount=Decimal("1.00"),
         currency="RUB",
+        provider="yookassa",
+        fulfillment_status="pending",
     )
     await _notify_owner(payment, http_session=None)
 

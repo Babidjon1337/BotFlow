@@ -223,7 +223,9 @@ def _resolve_media_source(fid: str):
     return fid
 
 
-async def send_funnel_node_message(bot: Bot, chat_id: int, node, reply_markup=None) -> None:
+async def send_funnel_node_message(
+    bot: Bot, chat_id: int, node, reply_markup=None, *, require_documents: bool = False,
+) -> None:
     if isinstance(node, dict):
         text = node.get("content", "")
         if isinstance(text, dict):
@@ -280,6 +282,9 @@ async def send_funnel_node_message(bot: Bot, chat_id: int, node, reply_markup=No
         other_assets = [a for a in valid_assets if a[1] not in ("photo", "video", "document")]
         if other_assets:
             visual_assets.extend(other_assets)
+
+        if require_documents and not doc_assets:
+            raise RuntimeError("Документ для выдачи не найден.")
 
         if not valid_assets:
             await bot.send_message(
@@ -459,6 +464,8 @@ async def send_funnel_node_message(bot: Bot, chat_id: int, node, reply_markup=No
                         return
                     except Exception as err:
                         logger.warning("Не удалось отправить документ %s: %s", fid, err)
+                        if require_documents:
+                            raise
                         if text or markup:
                             await bot.send_message(chat_id=chat_id, text=text or "Материалы для скачивания:", reply_markup=markup)
                         return
@@ -467,6 +474,8 @@ async def send_funnel_node_message(bot: Bot, chat_id: int, node, reply_markup=No
                         await bot.send_document(chat_id=chat_id, document=doc_source)
                     except Exception as err:
                         logger.warning("Не удалось отправить документ %s: %s", fid, err)
+                        if require_documents:
+                            raise
                     if text or markup:
                         await bot.send_message(chat_id=chat_id, text=text, reply_markup=markup)
                     return
@@ -502,6 +511,8 @@ async def send_funnel_node_message(bot: Bot, chat_id: int, node, reply_markup=No
                     await bot.send_document(chat_id=chat_id, document=_resolve_media_source(fid))
                 except Exception as doc_err:
                     logger.error("Не удалось отправить документ %s: %s", fid, doc_err)
+                    if require_documents:
+                        raise
 
             if text or markup:
                 await bot.send_message(
@@ -537,6 +548,8 @@ async def send_funnel_node_message(bot: Bot, chat_id: int, node, reply_markup=No
             return
 
     except Exception as e:
+        if require_documents:
+            raise
         logger.warning(
             f"Ошибка отправки медиа-сообщения пользователю {chat_id}: {e}. "
             "Отправляем текстовое сообщение в качестве фоллбека."
