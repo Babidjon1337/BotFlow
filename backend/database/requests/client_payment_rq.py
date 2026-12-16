@@ -501,6 +501,8 @@ async def mark_owner_payment_notification_failed(
 
 
 async def get_due_client_payment_delivery_ids(limit: int = 50) -> list[uuid.UUID]:
+    # Claims carry a five-minute lease; a worker can stop before acknowledging
+    # either job. Select expired claims as well as jobs explicitly marked retry.
     now = datetime.now(timezone.utc)
     async with async_session() as session:
         rows = await session.scalars(
@@ -509,14 +511,15 @@ async def get_due_client_payment_delivery_ids(limit: int = 50) -> list[uuid.UUID
                 ClientPayment.status == "succeeded",
                 or_(
                     and_(
-                        ClientPayment.fulfillment_status.in_(("pending", "retry")),
+                        ClientPayment.fulfillment_status.in_(("pending", "retry", "processing")),
+                        ClientPayment.tariff_snapshot["subscription_terminated_at"].as_string().is_(None),
                         or_(
                             ClientPayment.fulfillment_next_retry_at.is_(None),
                             ClientPayment.fulfillment_next_retry_at <= now,
                         ),
                     ),
                     and_(
-                        ClientPayment.owner_notification_status.in_(("pending", "retry")),
+                        ClientPayment.owner_notification_status.in_(("pending", "retry", "processing")),
                         or_(
                             ClientPayment.owner_notification_next_retry_at.is_(None),
                             ClientPayment.owner_notification_next_retry_at <= now,

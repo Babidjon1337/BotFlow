@@ -772,6 +772,10 @@ async def send_success_message(
         require_documents = False
         if isinstance(funnel_schema, dict):
             nodes = funnel_schema.get("nodes")
+            if isinstance(nodes, dict) and tariff_snapshot is not None:
+                # Legacy funnel storage may keep nodes in a dictionary. A stored
+                # payment still has to deliver what its tariff snapshot promises.
+                nodes = [dict(node, id=key) for key, node in nodes.items() if isinstance(node, dict)]
             if isinstance(nodes, list):
                 configured_success = next(
                     (
@@ -789,7 +793,7 @@ async def send_success_message(
                     node_success = configured_success or {
                         "content": "Бесплатный тариф оформлен." if is_free else "Оплата подтверждена.",
                     }
-                elif tariff_snapshot:
+                elif tariff_snapshot is not None:
                     tariff = tariff_snapshot
                     is_free = getattr(client_payment, "provider", None) == "free"
                     header_text = "<b>Бесплатный тариф оформлен.</b>" if is_free else "<b>Оплата подтверждена.</b>"

@@ -61,7 +61,7 @@ def checkout(monkeypatch):
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize("failure", ["permissions", "partial", "empty", "blank_text", "broken_file"])
+@pytest.mark.parametrize("failure", ["permissions", "partial", "empty", "empty_snapshot", "legacy", "blank_text", "broken_file"])
 async def test_payment_and_pending_delivery_remain_separate_without_repeat_notices(monkeypatch, checkout, failure):
     payment, buyer, owner, _ = checkout
     if failure in ("permissions", "partial"):
@@ -74,6 +74,10 @@ async def test_payment_and_pending_delivery_remain_separate_without_repeat_notic
         else:
             invite.return_value = {"-1001": "https://t.me/+example"}
         monkeypatch.setattr(chat_access, "issue_paid_chat_invites_map", invite)
+    elif failure == "empty_snapshot":
+        payment.tariff_snapshot = {}
+    elif failure == "legacy":
+        payment.bot.funnel_schema = {"nodes": {"success": {"content": "Переход из старого сценария"}}}
     elif failure == "blank_text":
         payment.tariff_snapshot["deliverables"] = [{"type": "text", "content": " "}]
     elif failure == "broken_file":
