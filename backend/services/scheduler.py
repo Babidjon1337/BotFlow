@@ -615,13 +615,18 @@ async def expire_chat_access_grants_job():
                     token=crypto.decrypt(bot_config.bot_token_enc), session=shared_scheduler_session,
                     default=DefaultBotProperties(parse_mode=ParseMode.HTML),
                 )
+                manual_revoke = grant.status == "revoking"
                 removed_user = await expire_telegram_chat_grant(bot, grant)
                 if removed_user:
                     try:
-                        await bot.send_message(
-                            chat_id=removed_user,
-                            text="⌛️ Срок действия подписки истёк. Чтобы вернуть доступ, оформите её заново в меню бота.",
-                        )
+                        if manual_revoke:
+                            message = "Доступ к закрытому чату отключён. Если есть вопросы, обратитесь к владельцу бота."
+                        else:
+                            message = (
+                                "Доступ к закрытому чату закончился. "
+                                "Посмотрите подписки в /sub или выберите тариф в меню бота."
+                            )
+                        await bot.send_message(chat_id=removed_user, text=message)
                     except Exception:
                         logger.warning("Не удалось уведомить об истечении доступа: grant_id=%s", grant.id)
             except Exception:

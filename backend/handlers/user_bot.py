@@ -1361,7 +1361,7 @@ async def process_free_tariff_claim(callback: CallbackQuery):
     except Exception as exc:
         logger.error("Ошибка при выдаче бесплатного доступа: %s", exc)
         await callback.message.answer(
-            "✅ Вы получили доступ к тарифу! Если возникли вопросы, свяжитесь с поддержкой."
+            "Не удалось подтвердить выдачу. Попробуйте позже или обратитесь к владельцу бота."
         )
 
 
@@ -1934,10 +1934,6 @@ async def cb_cancel_subscription(callback: CallbackQuery):
         return
 
     from database.requests.client_payment_rq import cancel_client_payment_subscription
-    from database.requests.chat_access_rq import (
-        get_chat_access_grant_for_payment,
-        compute_recurring_period_delta,
-    )
 
     updated_payment = await cancel_client_payment_subscription(
         payment_id=payment_id_str,
@@ -1948,36 +1944,7 @@ async def cb_cancel_subscription(callback: CallbackQuery):
         await callback.answer("Подписка не найдена.", show_alert=True)
         return
 
-    tariff_name = (
-        updated_payment.tariff_snapshot.get("name")
-        or updated_payment.tariff_snapshot.get("title")
-        if updated_payment.tariff_snapshot
-        else "Тариф"
-    ) or "Тариф"
-    grant = None
-    try:
-        grant = await get_chat_access_grant_for_payment(updated_payment.id)
-    except Exception as e:
-        logger.debug("Не удалось получить доступ для платежа %s: %s", updated_payment.id, e)
-
-    period = (
-        updated_payment.tariff_snapshot.get("recurring_period")
-        or updated_payment.tariff_snapshot.get("recurringPeriod")
-        or updated_payment.tariff_snapshot.get("billing_period")
-        or updated_payment.tariff_snapshot.get("billingPeriod")
-    ) if updated_payment.tariff_snapshot else None
-    delta = compute_recurring_period_delta(period)
-
-    expires_at = grant.expires_at if (grant and grant.expires_at) else None
-    if not expires_at:
-        base_time = updated_payment.paid_at or updated_payment.created_at or datetime.now(timezone.utc)
-        expires_at = base_time + delta
-    date_str = expires_at.strftime("%d.%m.%Y %H:%M") if expires_at else "конца оплаченного периода"
-
-    notice = (
-        f"✅ <i>Автосписание отключено. Доступ к «{escape(str(tariff_name))}» останется активным "
-        f"до конца оплаченного периода ({date_str}). После этого списаний не будет.</i>"
-    )
+    notice = "<i>Автосписание отключено. Уже оплаченный период не изменился.</i>"
 
     card_text, reply_markup = await _render_lead_subscription_card(
         bot_config=bot_config,
@@ -2012,10 +1979,6 @@ async def cb_resume_subscription(callback: CallbackQuery):
         return
 
     from database.requests.client_payment_rq import resume_client_payment_subscription
-    from database.requests.chat_access_rq import (
-        get_chat_access_grant_for_payment,
-        compute_recurring_period_delta,
-    )
 
     try:
         updated_payment = await resume_client_payment_subscription(
@@ -2030,36 +1993,7 @@ async def cb_resume_subscription(callback: CallbackQuery):
         await callback.answer("Подписка не найдена.", show_alert=True)
         return
 
-    tariff_name = (
-        updated_payment.tariff_snapshot.get("name")
-        or updated_payment.tariff_snapshot.get("title")
-        if updated_payment.tariff_snapshot
-        else "Тариф"
-    ) or "Тариф"
-    grant = None
-    try:
-        grant = await get_chat_access_grant_for_payment(updated_payment.id)
-    except Exception as e:
-        logger.debug("Не удалось получить доступ для платежа %s: %s", updated_payment.id, e)
-
-    period = (
-        updated_payment.tariff_snapshot.get("recurring_period")
-        or updated_payment.tariff_snapshot.get("recurringPeriod")
-        or updated_payment.tariff_snapshot.get("billing_period")
-        or updated_payment.tariff_snapshot.get("billingPeriod")
-    ) if updated_payment.tariff_snapshot else None
-    delta = compute_recurring_period_delta(period)
-
-    expires_at = grant.expires_at if (grant and grant.expires_at) else None
-    if not expires_at:
-        base_time = updated_payment.paid_at or updated_payment.created_at or datetime.now(timezone.utc)
-        expires_at = base_time + delta
-    date_str = expires_at.strftime("%d.%m.%Y %H:%M") if expires_at else "конца оплаченного периода"
-
-    notice = (
-        f"✅ <i>Автопродление включено. Следующее списание пройдет автоматически {date_str}. "
-        f"Ваш доступ к «{escape(str(tariff_name))}» продолжится без перерывов.</i>"
-    )
+    notice = "<i>Автосписание включено. Управлять подпиской можно в /sub.</i>"
 
     card_text, reply_markup = await _render_lead_subscription_card(
         bot_config=bot_config,
