@@ -998,7 +998,12 @@ export const TelegramTextEditor = ({
                     }`}
                   >
                     <div className="relative flex size-full items-center justify-center overflow-hidden rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] pointer-events-none select-none">
-                      {botId && asset.mediaAssetId ? (
+                      {asset.mediaFileId?.startsWith("max:") ? (
+                        <span className="flex flex-col items-center text-[10px]" title="Фото хранится в MAX; проверьте его в боте">
+                          <ImageIcon size={16} aria-hidden="true" />
+                          MAX
+                        </span>
+                      ) : botId && asset.mediaAssetId ? (
                         <SyncedMediaPreview
                           botId={botId}
                           assetId={asset.mediaAssetId}

@@ -493,6 +493,11 @@ export function BotIntegrationsScreen({ bot }: BotIntegrationsScreenProps) {
               {isMax && hasToken ? 'Изменить токен' : 'Подключить MAX'}
             </button>
           )}
+          {hasTelegram && (
+            <p className="mt-2 text-micro text-fg-secondary">
+              Для MAX создайте отдельного бота в BotFlow и откройте его «Интеграции».
+            </p>
+          )}
           {isMax && bot.botUrl && (
             <a href={bot.botUrl} target="_blank" rel="noreferrer" className="mt-2 text-micro font-medium text-primary hover:underline">
               Открыть бота

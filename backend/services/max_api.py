@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from typing import Any, Iterable
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit
 
 import httpx
 
@@ -68,6 +68,33 @@ class MaxAPI:
         if payload.get("success") is not True:
             raise MaxAPIError("MAX did not confirm the webhook removal")
 
+    async def upload_image(self, data: bytes, filename: str, content_type: str) -> str:
+        """Upload an image to MAX, returning its reusable attachment token."""
+        upload = await self._request("POST", "/uploads", params={"type": "image"})
+        url = upload.get("url")
+        parsed = urlsplit(url) if isinstance(url, str) else None
+        if not parsed or parsed.scheme != "https" or parsed.netloc != "iu.oneme.ru":
+            raise MaxAPIError("MAX returned an unrecognized image upload address")
+        kwargs = dict(
+            files={"data": (filename, data, content_type)},
+            headers={"Authorization": self._token},
+            timeout=30.0,
+            follow_redirects=False,
+        )
+        try:
+            if self._client is not None:
+                response = await self._client.post(url, **kwargs)
+            else:
+                async with httpx.AsyncClient() as client:
+                    response = await client.post(url, **kwargs)
+            photos = response.json().get("photos", {})
+            tokens = [photo.get("token") for photo in photos.values() if isinstance(photo, dict)]
+        except (ValueError, AttributeError, httpx.HTTPError):
+            raise MaxAPIError("MAX image upload failed") from None
+        if not response.is_success or len(tokens) != 1 or not isinstance(tokens[0], str) or not tokens[0]:
+            raise MaxAPIError("MAX did not return an image token", status_code=response.status_code)
+        return tokens[0]
+
     async def send_message(
         self,
         user_id: int,
@@ -75,14 +102,18 @@ class MaxAPI:
         buttons: list[list[dict[str, Any]]] | None = None,
         *,
         format: str | None = None,
+        image_tokens: list[str] | None = None,
     ) -> dict[str, Any]:
         body: dict[str, Any] = {"text": text}
         if format is not None:
             body["format"] = format
+        attachments = [
+            {"type": "image", "payload": {"token": token}} for token in (image_tokens or [])
+        ]
         if buttons:
-            body["attachments"] = [
-                {"type": "inline_keyboard", "payload": {"buttons": buttons}}
-            ]
+            attachments.append({"type": "inline_keyboard", "payload": {"buttons": buttons}})
+        if attachments:
+            body["attachments"] = attachments
         return await self._request("POST", "/messages", params={"user_id": int(user_id)}, json=body)
 
     async def answer_callback(self, callback_id: str) -> dict[str, Any]:

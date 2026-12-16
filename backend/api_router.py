@@ -2490,8 +2490,9 @@ async def upload_bot_media(
     node_id: str,
     file: UploadFile = File(...),
 ):
-    """Store a Telegram file_id for one bot; raw uploads are never persisted."""
+    """Store a platform media reference without retaining raw uploads."""
     bot = await get_owned_bot(bot_id, request)
+    is_max = bot.platform == "max"
     if not bot.media_sync_done:
         raise HTTPException(
             status_code=409,
@@ -2546,7 +2547,13 @@ async def upload_bot_media(
 
     if not is_broadcast_media and target_node is None and target_tariff_id is None:
         raise HTTPException(status_code=404, detail="Блок воронки не найден")
-    payload = await file.read(50 * 1024 * 1024 + 1)
+    if is_max and (node_id not in {"start", "node_start", "payment"} or media_type != "photo"):
+        raise HTTPException(
+            status_code=415, detail="MAX: можно загрузить фото в приветствие или блок оплаты."
+        )
+    payload = await file.read((10 if is_max else 50) * 1024 * 1024 + 1)
+    if is_max and (not payload or len(payload) > 10 * 1024 * 1024):
+        raise HTTPException(status_code=413, detail="MAX: фото должно быть не больше 10 МБ.")
     if not payload or len(payload) > 50 * 1024 * 1024:
         raise HTTPException(
             status_code=413,
@@ -2556,6 +2563,9 @@ async def upload_bot_media(
     from aiogram import Bot
     from aiogram.types import BufferedInputFile
     from database.requests.media_rq import create_media_asset
+
+    if is_max:
+        return await _save_max_funnel_photo(bot, node_id, payload, file)
 
     telegram_bot = Bot(
         token=crypto.decrypt(bot.bot_token_enc), session=request.app.state.session
@@ -2817,6 +2827,56 @@ async def upload_bot_media(
     }
 
 
+async def _save_max_funnel_photo(bot, node_id, payload, file):
+    from database.requests.media_rq import create_media_asset
+    from services.max_access import max_client
+    from services.max_api import MaxAPIError
+
+    # Restrict uploads to recognized JPEG/PNG bytes, not just client labels.
+    if payload.startswith(b"\xff\xd8\xff"):
+        mime, suffix = "image/jpeg", "jpg"
+    elif payload.startswith(b"\x89PNG\r\n\x1a\n"):
+        mime, suffix = "image/png", "png"
+
+    else:
+        raise HTTPException(status_code=415, detail="MAX: выберите фото JPG или PNG.")
+    try:
+        api = await max_client(bot.id)
+        token = await api.upload_image(payload, f"photo.{suffix}", mime)
+    except (ValueError, MaxAPIError, httpx.HTTPError):
+        raise HTTPException(status_code=502, detail="MAX не принял фото. Попробуйте ещё раз.") from None
+    current = await get_bot_by_id(bot.id)
+    if not current or current.platform != "max" or not current.media_sync_done:
+        raise HTTPException(status_code=409, detail="Подключение MAX изменилось.")
+    schema = dict(current.funnel_schema or {})
+    nodes = list(schema.get("nodes") or [])
+    node = next((item for item in nodes if item.get("id") == node_id), None)
+    if node is None:
+        raise HTTPException(status_code=409, detail="Воронка изменилась. Повторите загрузку.")
+    asset = await create_media_asset(
+        bot.id, node_id, "photo", "max:" + token,
+        mime_type=mime, file_name=(file.filename or f"photo.{suffix}")[:255],
+    )
+    ref = f"max:{asset.id}"
+    assets = [
+        item for item in (node.get("mediaAssets") or [])
+        if isinstance(item, dict) and str(item.get("mediaFileId", "")).startswith("max:")
+    ]
+    assets.append({
+        "mediaAssetId": str(asset.id), "mediaFileId": ref, "mediaType": "photo",
+        "fileName": asset.file_name,
+    })
+    assets = assets[-10:]
+    node.update(media=True, mediaAssetId=assets[0]["mediaAssetId"],
+                mediaFileId=assets[0]["mediaFileId"], mediaType="photo", mediaAssets=assets)
+    schema["nodes"] = nodes
+    await update_bot_funnel(bot.id, schema, current.funnel_complete)
+    return {
+        "id": str(asset.id), "nodeId": node_id, "mediaType": "photo",
+        "fileId": ref, "mediaAssets": assets,
+    }
+
+
 @api_router.post("/api/bots/{bot_id}/media-upload-session")
 async def create_large_media_session(bot_id: int, request: Request):
     """Create a temporary session for uploading large media via the user's Telegram bot."""
@@ -2933,6 +2993,9 @@ async def get_bot_media_preview(bot_id: int, asset_id: UUID, request: Request):
     asset = await get_bot_media_asset(bot.id, asset_id)
     if not asset:
         raise HTTPException(status_code=404, detail="Файл не найден для этого бота.")
+
+    if bot.platform == "max":
+        raise HTTPException(status_code=404, detail="Фото MAX доступно при отправке в бот.")
 
     thumb_asset = None
     if asset.media_type == "video":

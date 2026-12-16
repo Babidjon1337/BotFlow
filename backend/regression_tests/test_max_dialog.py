@@ -88,3 +88,71 @@ async def test_max_manual_invoice_is_bound_to_the_recipient(max_dialog_context, 
 
     send_payment.assert_not_awaited()
     assert "недоступен" in api.send_message.await_args.args[1]
+
+
+@pytest.mark.anyio
+async def test_max_owner_photo_resolves_in_welcome_message(max_dialog_context, monkeypatch):
+    from database.requests import media_rq
+    from services.max_api import MaxAPIError
+
+    bot, lead, _, api = max_dialog_context
+    asset_id = uuid4()
+    photo = SimpleNamespace(
+        media_file_id=f"max:{asset_id}", media_type="photo",
+    )
+    start_node = SimpleNamespace(content="Welcome", media_assets=[photo], button=None)
+    monkeypatch.setattr(max_dialog, "_get_start_node", lambda _: start_node)
+    monkeypatch.setattr(max_dialog, "_start_lead", AsyncMock(return_value=lead))
+    read = AsyncMock(return_value=SimpleNamespace(
+        media_type="photo", telegram_file_id="max:reusable-token",
+    ))
+    monkeypatch.setattr(media_rq, "get_bot_media_asset", read)
+    api.send_message.side_effect = [
+        *[MaxAPIError("not ready", code="attachment.not.ready") for _ in range(3)],
+        {},
+    ]
+    await max_dialog.handle_update(
+        bot, {"update_type": "bot_started", "user": {"user_id": 13}}, None,
+    )
+
+    read.assert_awaited_once_with(bot.id, asset_id)
+    first, _, _, fallback = api.send_message.await_args_list
+    assert first.kwargs["image_tokens"] == ["reusable-token"]
+    assert fallback.args == (13, "Welcome")
+    assert fallback.kwargs["buttons"] == first.kwargs["buttons"]
+    assert "image_tokens" not in fallback.kwargs
+
+
+@pytest.mark.anyio
+async def test_upload_from_editor_stores_only_max_token(max_dialog_context, monkeypatch):
+    import io
+
+    import api_router
+    from database.requests import media_rq
+    from fastapi import UploadFile
+    from services import max_access
+
+    bot, _, _, _ = max_dialog_context
+    bot.funnel_schema = {"nodes": [{"id": "start"}]}
+    bot.media_sync_done = True
+    bot.funnel_complete = False
+    asset_id = uuid4()
+    asset = SimpleNamespace(id=asset_id, file_name="image.png")
+    save_asset = AsyncMock(return_value=asset)
+    save_funnel = AsyncMock()
+    upload = AsyncMock(return_value="platform-token")
+    monkeypatch.setattr(api_router, "get_owned_bot", AsyncMock(return_value=bot))
+    monkeypatch.setattr(api_router, "get_bot_by_id", AsyncMock(return_value=bot))
+    monkeypatch.setattr(api_router, "update_bot_funnel", save_funnel)
+    monkeypatch.setattr(media_rq, "create_media_asset", save_asset)
+    monkeypatch.setattr(max_access, "max_client", AsyncMock(return_value=SimpleNamespace(upload_image=upload)))
+    raw = b"\x89PNG\r\n\x1a\n" + b"image body"
+
+    result = await api_router.upload_bot_media(
+        bot.id, None, "start", UploadFile(file=io.BytesIO(raw), filename="image.png")
+    )
+
+    upload.assert_awaited_once_with(raw, "photo.png", "image/png")
+    assert save_asset.await_args.args == (bot.id, "start", "photo", "max:platform-token")
+    assert result["fileId"] == f"max:{asset_id}"
+    assert "platform-token" not in str(save_funnel.await_args)

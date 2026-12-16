@@ -1,11 +1,12 @@
 """Private sales and subscription conversations for connected MAX bots."""
 
+from asyncio import sleep
 from decimal import Decimal
 from hashlib import sha256
 from html import unescape
 import re
 from urllib.parse import urlsplit
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 from sqlalchemy import select
 
@@ -224,6 +225,25 @@ async def _verify_delivery(bot_config, snapshot, http_session=None):
     await verify_groups(bot_config, chat_ids, http_session)
 
 
+async def _max_photo_tokens(bot_id, node):
+    """Resolve MAX-only references from media assets owned by this BotFlow bot."""
+    from database.requests.media_rq import get_bot_media_asset
+
+    tokens = []
+    for media in list(getattr(node, "media_assets", None) or [])[:10]:
+        ref = getattr(media, "media_file_id", None)
+        if not isinstance(ref, str) or not ref.startswith("max:"):
+            continue
+        try:
+            asset_id = UUID(ref.removeprefix("max:"))
+        except ValueError:
+            continue
+        asset = await get_bot_media_asset(bot_id, asset_id)
+        if asset and asset.media_type == "photo" and asset.telegram_file_id.startswith("max:"):
+            tokens.append(asset.telegram_file_id.removeprefix("max:"))
+    return tokens
+
+
 async def _show_tariff(send, checkout, tariff):
     mode = tariff.sales_mode or getattr(checkout, "payment_mode", "auto")
     manager_url = _http_url(tariff.manager_url or getattr(checkout, "manager_url", None))
@@ -245,7 +265,7 @@ async def _show_tariff(send, checkout, tariff):
         elif mode != "hybrid":
             text += "\n\nСвязь с менеджером временно недоступна."
     rows.append([_callback("К тарифам", "tariffs")])
-    await send(text, rows)
+    await send(text, rows, photo_node=checkout)
 
 
 async def _create_invoice(send, bot_config, lead, tariff, origin, http_session):
@@ -384,7 +404,22 @@ async def handle_update(bot_config, update, http_session):
     except ValueError:
         return
 
-    async def send(text, rows=None):
+    async def send(text, rows=None, photo_node=None):
+        photos = await _max_photo_tokens(bot_config.id, photo_node) if photo_node else []
+        if not photos:
+            await api.send_message(user["user_id"], text, buttons=rows)
+            return
+        for delay in (0, 0.4, 0.8):
+            if delay:
+                await sleep(delay)
+            try:
+                await api.send_message(user["user_id"], text, buttons=rows, image_tokens=photos)
+                return
+            except MaxAPIError as exc:
+                # Retry only a response that explicitly rejected the attachment.
+                if exc.code != "attachment.not.ready":
+                    raise
+        logger.info("Вложение MAX не обработано для бота %s; отправляем текст", bot_config.id)
         await api.send_message(user["user_id"], text, buttons=rows)
 
     if callback_id:
@@ -424,7 +459,11 @@ async def handle_update(bot_config, update, http_session):
         )
         return
     if action in {"start", "agree"}:
-        await send(_node_text(start_node) or "Добро пожаловать!", _welcome_rows(start_node, checkout))
+        await send(
+            _node_text(start_node) or "Добро пожаловать!",
+            _welcome_rows(start_node, checkout),
+            photo_node=start_node,
+        )
         if start_node and raw_funnel:
             await create_reminder(bot_id=bot_config.id, lead_id=lead.id, step_just_sent=start_step)
         return

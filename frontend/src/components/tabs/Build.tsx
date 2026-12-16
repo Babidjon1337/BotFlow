@@ -285,7 +285,15 @@ export const Build = ({ onNavigateToCreateTariff }: BuildProps = {}) => {
     if (!appState.activeBot) return;
     const uploadBotId = appState.activeBot.id;
     const workspaceGeneration = getFunnelWorkspaceGeneration();
-    if (file.size > 50 * 1024 * 1024) {
+    const isMaxPhoto = appState.activeBot.platform === "max";
+    if (isMaxPhoto && (
+      !/\.(jpe?g|png)$/i.test(file.name) || file.size > 10 * 1024 * 1024
+    )) {
+      setToastType("error");
+      setToastMessage("Для MAX выберите фото JPG или PNG до 10 МБ.");
+      return;
+    }
+    if (!isMaxPhoto && file.size > 50 * 1024 * 1024) {
       handleLargeFileDetected(nodeId, file);
       return;
     }
@@ -334,9 +342,9 @@ export const Build = ({ onNavigateToCreateTariff }: BuildProps = {}) => {
       });
 
       setToastType("success");
-      setToastMessage("Файл синхронизирован с Telegram");
+      setToastMessage(isMaxPhoto ? "Фото загружено в MAX" : "Файл синхронизирован с Telegram");
     } catch (error: any) {
-      if (file.size > 20 * 1024 * 1024 || (error?.message && /размер|слишком|large|413|entity too large/i.test(error.message))) {
+      if (!isMaxPhoto && (file.size > 20 * 1024 * 1024 || (error?.message && /размер|слишком|large|413|entity too large/i.test(error.message)))) {
         handleLargeFileDetected(nodeId, file);
         return;
       }
@@ -1102,7 +1110,7 @@ export const Build = ({ onNavigateToCreateTariff }: BuildProps = {}) => {
                     mediaAssetId={getBlock("start")?.mediaAssetId}
                     mediaType={getBlock("start")?.mediaType}
                     mediaAssets={getBlock("start")?.mediaAssets ?? []}
-                    onUploadMedia={appState.activeBot.platform === "max" ? undefined : (file) => handleMediaUpload("start", file)}
+                    onUploadMedia={(file) => handleMediaUpload("start", file)}
                     onUploadLargeMedia={appState.activeBot.platform === "max" ? undefined : (file) => handleLargeFileDetected("start", file)}
                     onRemoveMedia={(assetId) => removeMedia("start", assetId)}
                     onReorderMedia={(newAssets) => handleReorderMedia("start", newAssets)}
@@ -1235,7 +1243,7 @@ export const Build = ({ onNavigateToCreateTariff }: BuildProps = {}) => {
                   managerText={paymentBlock?.managerText || ""}
                   onManagerUrlChange={(v) => updateBlock("payment", "managerUrl", v)}
                   onManagerTextChange={(v) => updateBlock("payment", "managerText", v)}
-                  onUploadPaymentMedia={appState.activeBot.platform === "max" ? undefined : (file) => handleMediaUpload("payment", file)}
+                  onUploadPaymentMedia={(file) => handleMediaUpload("payment", file)}
                   onUploadLargePaymentMedia={appState.activeBot.platform === "max" ? undefined : (file) => handleLargeFileDetected("payment", file)}
                   onRemovePaymentMedia={(assetId) => removeMedia("payment", assetId)}
                   onReorderPaymentMedia={(newAssets) => handleReorderMedia("payment", newAssets)}

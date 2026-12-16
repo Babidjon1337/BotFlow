@@ -1,6 +1,7 @@
 """Standalone contract tests for the MAX API client."""
 
 import asyncio
+import json
 
 import httpx
 import pytest
@@ -96,3 +97,45 @@ def test_remove_member_passes_user_id_and_block_flag():
     result = asyncio.run(run())
 
     assert result["success"] is True
+
+
+def test_image_uploaded_once_then_reused_with_keyboard():
+    calls = []
+
+    async def handler(request):
+        calls.append(request.url.path)
+        if request.url.path == "/uploads":
+            assert request.url.params["type"] == "image"
+            return httpx.Response(200, json={"url": "https://iu.oneme.ru/uploadImage?r=test"})
+        if request.url.path == "/uploadImage":
+            assert request.headers["Authorization"] == "bot-token"
+            assert b'name="data"; filename="photo.jpg"' in request.content
+            return httpx.Response(200, json={"photos": {"42": {"token": "image-token"}}})
+        assert request.url.params["user_id"] in {"1", "2"}
+        attachments = json.loads(request.content)["attachments"]
+        assert attachments[0] == {"type": "image", "payload": {"token": "image-token"}}
+        assert attachments[1]["type"] == "inline_keyboard"
+        return httpx.Response(200, json={"message": {"body": {}}})
+
+    async def run():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+            api = MaxAPI("bot-token", client=client)
+            token = await api.upload_image(b"image-data", "photo.jpg", "image/jpeg")
+            for user in (1, 2):
+                await api.send_message(user, "Hello", [[{"type": "callback", "text": "OK", "payload": "ok"}]], image_tokens=[token])
+
+    asyncio.run(run())
+    assert calls == ["/uploads", "/uploadImage", "/messages", "/messages"]
+
+
+def test_image_upload_does_not_send_token_to_unknown_host():
+    async def handler(request):
+        assert request.url.host == "platform-api2.max.ru"
+        return httpx.Response(200, json={"url": "https://unknown.example/upload"})
+
+    async def run():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+            with pytest.raises(MaxAPIError, match="unrecognized"):
+                await MaxAPI("bot-token", client=client).upload_image(b"x", "x.jpg", "image/jpeg")
+
+    asyncio.run(run())
