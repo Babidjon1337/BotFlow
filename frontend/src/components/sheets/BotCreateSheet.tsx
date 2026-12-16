@@ -1,74 +1,111 @@
-import { useEffect, useState } from 'react';
-import { motion } from 'framer-motion';
-import { Bot, Check, Plus, Rocket, ShieldCheck, X } from 'lucide-react';
-import type { PaymentProvider } from '../../types';
+import { useEffect, useId, useRef, useState, type FormEvent, type KeyboardEvent } from 'react';
+import { motion, useReducedMotion } from 'framer-motion';
+import { Check, LockKeyhole, Workflow, X } from 'lucide-react';
+import type { BotPlatform } from '../../types';
 import { useViewportHeight } from '../../hooks';
 import { PlatformGlyph } from '../common/platform';
 import { useAppState } from '../../providers/AppStateProvider';
+import { Button } from '../ui/button';
 
 interface BotCreateSheetProps {
   onClose: () => void;
-  onCreate: (botData: BotCreateData) => Promise<void>;
+  onCreate: (botData: { displayName: string; platform: BotPlatform }) => Promise<void>;
   onError?: (message: string) => void;
   onBusyChange?: (busy: boolean) => void;
 }
-
-type BotCreateData = {
-  displayName: string;
-  token?: string;
-  paymentProvider?: PaymentProvider;
-  paymentCreds: Record<string, string>;
-  offerUrl: string;
-};
 
 type TelegramWebApp = {
   BackButton?: { show: () => void; hide: () => void; onClick: (handler: () => void) => void; offClick: (handler: () => void) => void };
   HapticFeedback?: { notificationOccurred: (type: 'success' | 'error' | 'warning') => void };
 };
 
-const scenarios = [
-  { title: 'Воронка продаж', description: 'Подойдёт для товаров и услуг: знакомит, отвечает и ведёт к оплате.', image: '/visuals/scenarios/sales-funnel-card.png', available: true },
-  { title: 'Приём заявок', description: 'Для обращений клиентов и первичной квалификации.', image: '/visuals/scenarios/applications-card.png', available: false },
-  { title: 'Mini App', description: 'Для каталога, витрины и заказов. Дороже базового сценария — цена при запуске.', image: '/visuals/scenarios/mini-app-card.png', available: false },
-];
+const platforms = [
+  { id: 'telegram', title: 'Telegram', description: 'Токен от @BotFather. Подходит для платного доступа к закрытым группам и каналам.' },
+  { id: 'max', title: 'MAX', description: 'Токен из кабинета MAX. Доступ в закрытые каналы бот не выдаёт.' },
+] as const;
 
-/** Создаёт черновик с готовой основой; детали настраиваются в рабочем пространстве бота. */
 export const BotCreateSheet = ({ onClose, onCreate, onError, onBusyChange }: BotCreateSheetProps) => {
-  const [isCreating, setIsCreating] = useState(false);
+  const titleId = useId();
+  const platformHelpId = useId();
+  const nameInputId = useId();
   const [name, setName] = useState('');
+  const [platform, setPlatform] = useState<BotPlatform | null>(null);
+  const [isCreating, setIsCreating] = useState(false);
+  const [error, setError] = useState<string | null>(null);
   const viewportHeight = useViewportHeight();
+  const reducedMotion = useReducedMotion();
   const { isAdmin } = useAppState();
+  const closeRef = useRef<HTMLButtonElement>(null);
+  const submitting = useRef(false);
 
-  const handleFocus = (event: React.FocusEvent<HTMLInputElement>) => {
-    window.setTimeout(() => event.target.scrollIntoView({ behavior: 'smooth', block: 'center' }), 300);
-  };
+  useEffect(() => {
+    const previouslyFocused = document.activeElement;
+    const frame = window.requestAnimationFrame(() => closeRef.current?.focus({ preventScroll: true }));
+    return () => {
+      window.cancelAnimationFrame(frame);
+      if (previouslyFocused instanceof HTMLElement && previouslyFocused.isConnected) {
+        previouslyFocused.focus({ preventScroll: true });
+      }
+    };
+  }, []);
 
   useEffect(() => {
     const backButton = (window as Window & { Telegram?: { WebApp?: TelegramWebApp } }).Telegram?.WebApp?.BackButton;
     if (!backButton) return;
+    const close = () => {
+      if (!submitting.current) onClose();
+    };
     backButton.show();
-    backButton.onClick(onClose);
+    backButton.onClick(close);
     return () => {
-      backButton.offClick(onClose);
+      backButton.offClick(close);
       backButton.hide();
     };
   }, [onClose]);
 
-  const createBot = async () => {
-    if (!navigator.onLine) {
-      onError?.('Отсутствует подключение к интернету. Проверьте сеть.');
+  const handleKeyDown = (event: KeyboardEvent<HTMLElement>) => {
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      event.stopPropagation();
+      if (!submitting.current) onClose();
       return;
     }
-    setIsCreating(true);
+    if (event.key !== 'Tab') return;
+    const controls = Array.from(event.currentTarget.querySelectorAll<HTMLElement>(
+      'button:not([disabled]), input:not([disabled]), a[href]'
+    )).filter((control) => control.getClientRects().length > 0);
+    const first = controls[0];
+    const last = controls[controls.length - 1];
+    if (event.shiftKey && document.activeElement === first) {
+      event.preventDefault();
+      last?.focus();
+    } else if (!event.shiftKey && document.activeElement === last) {
+      event.preventDefault();
+      first?.focus();
+    }
+  };
 
+  const createBot = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    const displayName = name.trim();
+    if (submitting.current || !displayName || !platform) return;
+    setError(null);
+    if (!navigator.onLine) {
+      setError('Нет подключения к интернету. Проверьте сеть и повторите.');
+      return;
+    }
+    submitting.current = true;
+    setIsCreating(true);
     onBusyChange?.(true);
     try {
-      await onCreate({ displayName: name.trim(), paymentCreds: {}, offerUrl: '' });
+      await onCreate({ displayName, platform });
       (window as Window & { Telegram?: { WebApp?: TelegramWebApp } }).Telegram?.WebApp?.HapticFeedback?.notificationOccurred('success');
-    } catch (error) {
-      const msg = error instanceof Error ? error.message : 'Не удалось создать бота.';
-      onError?.(msg);
+    } catch (reason) {
+      const message = reason instanceof Error ? reason.message : 'Не удалось создать бота.';
+      setError(message);
+      onError?.(message);
     } finally {
+      submitting.current = false;
       setIsCreating(false);
       onBusyChange?.(false);
     }
@@ -76,110 +113,106 @@ export const BotCreateSheet = ({ onClose, onCreate, onError, onBusyChange }: Bot
 
   return (
     <>
-      <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} onClick={isCreating ? undefined : onClose} className="fixed inset-0 z-[100] bg-[color:var(--overlay)]" />
-      <div className="pointer-events-none fixed inset-x-0 top-0 z-[101] flex h-full items-end justify-center lg:items-center lg:p-4" style={{ height: viewportHeight ? `${viewportHeight}px` : '100dvh' }}>
-        <motion.section role="dialog" aria-modal="true" aria-labelledby="bot-create-title" initial={{ opacity: 0, y: '100%' }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: '100%' }} transition={{ type: 'spring', damping: 30, stiffness: 240 }} className="pointer-events-auto flex h-full w-full flex-col overflow-hidden bg-card lg:h-auto lg:max-h-[min(720px,calc(100dvh-32px))] lg:max-w-[640px] lg:rounded-[var(--radius-sheet)] lg:border lg:border-border lg:shadow-float">
-          <header className="relative shrink-0 border-b border-border bg-card px-5 pb-4 pt-[max(20px,calc(env(safe-area-inset-top,0px)+16px))] lg:px-6 lg:pt-5">
-            <div className="pr-11"><p className="text-meta font-medium text-fg-secondary">Новый бот</p><h2 id="bot-create-title" className="mt-1 text-title font-semibold">Создайте основу</h2></div>
-            <button type="button" onClick={onClose} disabled={isCreating} aria-label="Закрыть создание бота" className="absolute right-4 top-[max(16px,calc(env(safe-area-inset-top,0px)+12px))] inline-flex size-11 items-center justify-center rounded-[var(--radius-control)] text-fg-secondary transition-colors hover:bg-muted hover:text-foreground disabled:cursor-not-allowed disabled:opacity-50 lg:right-5 lg:top-4"><X className="size-5" aria-hidden="true" /></button>
+      <motion.div
+        aria-hidden="true"
+        initial={{ opacity: 0 }}
+        animate={{ opacity: 1 }}
+        exit={{ opacity: 0 }}
+        onClick={() => { if (!submitting.current) onClose(); }}
+        className="fixed inset-0 z-[100] bg-[color:var(--overlay)]"
+      />
+      <div
+        className="pointer-events-none fixed inset-x-0 top-0 z-[101] flex h-full items-end justify-center sm:items-center sm:p-4"
+        style={{ height: viewportHeight ? `${viewportHeight}px` : '100dvh' }}
+      >
+        <motion.section
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby={titleId}
+          onKeyDown={handleKeyDown}
+          initial={{ opacity: 0, y: reducedMotion ? 0 : 12 }}
+          animate={{ opacity: 1, y: 0 }}
+          exit={{ opacity: 0, y: reducedMotion ? 0 : 12 }}
+          transition={{ duration: reducedMotion ? 0 : 0.18 }}
+          className="pointer-events-auto flex h-full w-full flex-col overflow-hidden bg-card sm:h-auto sm:max-h-full sm:max-w-[560px] sm:rounded-[var(--radius-sheet)] sm:border sm:border-border sm:shadow-float"
+        >
+          <header className="relative shrink-0 border-b border-border px-4 pb-3 pt-[max(16px,env(safe-area-inset-top,0px))] sm:px-6 sm:pb-4">
+            <h2 id={titleId} className="pr-12 text-title font-semibold">Создать бота</h2>
+            <p className="mt-1 pr-12 text-body-sm text-fg-secondary">Сначала черновик. Сообщения и оплату настроите после создания.</p>
+            <button type="button" ref={closeRef} onClick={onClose} disabled={isCreating} aria-label="Закрыть создание бота" className="absolute right-3 top-[max(8px,env(safe-area-inset-top,0px))] grid size-11 place-items-center rounded-xl text-fg-secondary hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-primary disabled:opacity-50">
+              <X className="size-5" aria-hidden="true" />
+            </button>
           </header>
 
-          <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
-            <div className="mx-auto w-full max-w-xl p-5 pb-8 sm:p-6">
-              <span className="flex size-11 items-center justify-center rounded-[var(--radius-card)] bg-accent text-accent-foreground"><Bot className="size-5" aria-hidden="true" /></span>
-              <h3 className="mt-4 text-title font-semibold">Как назовём бота?</h3>
-              <p className="mt-2 text-body-sm leading-relaxed text-fg-secondary">Выберите готовый сценарий. После создания откроется редактор, где вы настроите сообщения, площадку и оплату.</p>
+          <form onSubmit={createBot} className="flex min-h-0 flex-1 flex-col" aria-busy={isCreating}>
+            <div className="min-h-0 flex-1 space-y-5 overflow-y-auto overscroll-contain px-4 py-4 sm:px-6">
+              <div>
+                <label htmlFor={nameInputId} className="text-body-sm font-semibold">Название бота</label>
+                <input
+                  id={nameInputId}
+                  name="displayName"
+                  type="text"
+                  required
+                  maxLength={255}
+                  disabled={isCreating}
+                  autoComplete="off"
+                  placeholder="Например, магазин одежды…"
+                  value={name}
+                  onChange={(event) => { setName(event.target.value); setError(null); }}
+                  className="input mt-2 min-h-11 w-full text-base"
+                />
+                <p className="mt-1.5 text-meta text-fg-secondary">Это название видно в вашем кабинете BotFlow.</p>
+              </div>
 
-              <label className="mt-5 block"><span className="text-body-sm font-medium text-foreground">Название</span><input type="text" autoFocus placeholder="Например, Магазин одежды" value={name} onChange={(event) => setName(event.target.value)} onFocus={handleFocus} className="input mt-2 w-full" /></label>
-
-              <fieldset className="mt-6"><legend className="text-body-sm font-medium text-foreground">Сценарий</legend><div className="mt-3 grid grid-cols-3 gap-3">
-                {scenarios.map(({ title, description, image, available }) => (
-                  <article key={title} aria-disabled={!available} className={`flex min-h-44 flex-col rounded-[var(--radius-card)] border p-3 ${available ? 'border-primary/30 bg-accent' : 'border-dashed border-border bg-muted text-fg-tertiary'}`}>
-                    <img src={image} alt="" className="aspect-[4/3] w-full rounded-[var(--radius-control)] bg-white object-contain p-1.5 dark:bg-white/10" />
-                    <p className={`mt-3 text-body-sm font-semibold ${available ? 'text-foreground' : ''}`}>{title}</p>
-                    <p className="mt-1 text-micro leading-relaxed">{description}</p>
-                    {!available && <span className="mt-auto pt-2 text-micro font-medium">Скоро добавим</span>}
-                  </article>
-                ))}
-              </div></fieldset>
-
-              <fieldset className="mt-6">
-                <legend className="text-body-sm font-medium text-foreground">Платформа</legend>
-                <div className="mt-3 space-y-2">
-                  {([['telegram', 'Telegram'], ['max', 'MAX']] as const).map(([id, label]) => (
-                    <div key={id} className="flex items-center gap-3 rounded-[var(--radius-control)] border border-border px-4 py-3">
-                      <span className="flex size-9 shrink-0 items-center justify-center rounded-[10px] bg-card">
-                        <PlatformGlyph platform={id} size={22} />
+              <fieldset disabled={isCreating} aria-describedby={platformHelpId}>
+                <legend className="text-body-sm font-semibold">Мессенджер</legend>
+                <p id={platformHelpId} className="mt-1.5 flex items-start gap-1.5 text-meta text-fg-secondary">
+                  <LockKeyhole className="mt-0.5 size-3.5 shrink-0" aria-hidden="true" />
+                  После создания мессенджер изменить нельзя.
+                </p>
+                <div className="mt-2 grid gap-2 sm:grid-cols-2">
+                  {platforms.map(({ id, title, description }) => (
+                    <label key={id} className="flex min-w-0 cursor-pointer items-start gap-3 rounded-xl border border-border p-3 transition-colors hover:bg-muted has-checked:border-primary has-checked:bg-accent has-focus-visible:ring-2 has-focus-visible:ring-primary">
+                      <input className="sr-only" type="radio" name="platform" value={id} checked={platform === id} required onChange={() => {setPlatform(id);setError(null);}} aria-label={title} aria-describedby={`${titleId}-${id}`} />
+                      <span className="grid size-9 shrink-0 place-items-center rounded-lg border border-border bg-card" aria-hidden="true"><PlatformGlyph platform={id} size={22} /></span>
+                      <span className="min-w-0 flex-1">
+                        <span className="flex items-center justify-between gap-2 text-body-sm font-semibold">
+                          {title}
+                          {platform === id ? <Check className="size-4 shrink-0 text-primary" aria-hidden="true" /> : <span className="size-4 shrink-0 rounded-full border border-border" aria-hidden="true" />}
+                        </span>
+                        <span id={`${titleId}-${id}`} className="mt-1 block text-meta leading-relaxed text-fg-secondary">{description}</span>
                       </span>
-                      <p className="text-body-sm font-semibold text-foreground">{label}</p>
-                    </div>
+                    </label>
                   ))}
-                  <p className="text-meta text-fg-tertiary">Выберите мессенджер в разделе «Интеграции» после создания бота.</p>
                 </div>
               </fieldset>
 
-              {isAdmin ? (
-                <div className="mt-6 flex items-start gap-3 rounded-[var(--radius-card)] border border-success/40 bg-success-soft/50 p-4">
-                  <ShieldCheck className="mt-0.5 size-5 shrink-0 text-success" aria-hidden="true" />
-                  <div>
-                    <p className="text-body-sm font-bold text-[var(--color-foreground)]">Администратор платформы</p>
-                    <p className="mt-0.5 text-meta leading-relaxed text-fg-secondary">
-                      Боты создаются бесплатно и без лимитов, публикация без списаний.
-                    </p>
+              <div className="space-y-2">
+                <h3 className="text-body-sm font-semibold">Сценарий</h3>
+                <div className="flex min-w-0 items-start gap-3 rounded-xl border border-border bg-muted/40 p-3">
+                  <Workflow className="mt-0.5 size-5 shrink-0 text-primary" aria-hidden="true" />
+                  <div className="min-w-0 flex-1">
+                    <p className="text-body-sm font-semibold">Воронка продаж</p>
+                    <p className="mt-1 text-meta leading-relaxed text-fg-secondary">Приветствие, кнопки и переход к заявке или оплате.</p>
                   </div>
+                  <span className="rounded-full bg-card px-2 py-1 text-micro text-fg-secondary">Выбран</span>
                 </div>
-              ) : (
-              <div className="mt-6 rounded-[var(--radius-card)] border border-border bg-muted p-4" role="img" aria-label="Сейчас черновик — 0 рублей; после публикации подписка бота — 990 рублей за 30 дней">
-                <div className="flex items-center justify-between gap-3">
-                  <span className="text-body-sm text-fg-secondary">Сейчас (черновик)</span>
-                  <b className="money-sm text-foreground">0 ₽</b>
-                </div>
-                <div className="mt-2.5 flex items-center justify-between gap-3">
-                  <span className="text-body-sm text-fg-secondary">При запуске</span>
-                  <b className="money-sm text-success">990 ₽ / 30 дней</b>
-                </div>
-                <ul className="mt-3 space-y-1.5 border-t border-border/70 pt-3 text-meta leading-relaxed text-fg-tertiary">
-                  <li className="flex items-center gap-1.5">
-                    <Check className="size-3 shrink-0 text-success" aria-hidden="true" />
-                    Воронка продаж в Telegram или MAX
-                  </li>
-                  <li className="flex items-center gap-1.5">
-                    <Plus className="size-3 shrink-0" aria-hidden="true" />
-                    CRM, рассылки и аналитика
-                  </li>
-                  <li className="flex items-center gap-1.5">
-                    <Check className="size-3 shrink-0 text-success" aria-hidden="true" />
-                    Без лимитов сообщений — цена не меняется
-                  </li>
-                </ul>
-                <p className="mt-3 border-t border-border/70 pt-3 text-meta leading-relaxed text-fg-tertiary">
-                  Создание — бесплатно. Оплатить можно сразу после настройки или
-                  позже — черновик никуда не денется.
-                </p>
+                <p className="text-meta text-fg-secondary">Отдельные шаблоны «Приём заявок» и «Mini App» пока недоступны.</p>
               </div>
-              )}
-
-
             </div>
-          </div>
 
-          <footer className="shrink-0 border-t border-border bg-card px-5 pb-[max(20px,calc(env(safe-area-inset-bottom,0px)+12px))] pt-4 lg:px-6 lg:pb-5">
-            <button type="button" onClick={createBot} disabled={!name.trim() || isCreating} className="inline-flex min-h-12 w-full items-center justify-center gap-2 rounded-[var(--radius-control)] bg-primary px-5 text-body-sm font-semibold text-primary-foreground transition-colors hover:bg-primary-hover disabled:cursor-not-allowed disabled:opacity-50">
-              {isCreating ? <span className="size-4 animate-spin rounded-full border-2 border-primary-foreground/35 border-t-primary-foreground" aria-label="Создаём бота" /> : <><Rocket className="size-4" aria-hidden="true" />Создать и настроить</>}
-            </button>
-            <p className="mt-3 text-center text-meta text-fg-secondary">
-              Создавая бота, вы принимаете условия{' '}
-              <a
-                href="/legal/offer"
-                target="_blank"
-                rel="noreferrer"
-                className="text-primary hover:underline font-medium"
-              >
-                Публичной оферты
-              </a>
-              . Черновик бесплатен, оплата — перед публикацией.
-            </p>
-          </footer>
+            <footer className="shrink-0 border-t border-border bg-card px-4 pb-[max(12px,env(safe-area-inset-bottom,0px))] pt-3 sm:px-6 sm:pb-4">
+              {error && <p role="alert" className="mb-2 rounded-lg border border-danger/30 bg-danger-soft px-3 py-2 text-body-sm text-danger">{error}</p>}
+              <Button type="submit" disabled={!name.trim() || !platform || isCreating} className="min-h-12 w-full">
+                {isCreating ? 'Создаём черновик…' : 'Создать черновик'}
+              </Button>
+              <p className="mt-2 text-center text-meta text-fg-secondary">
+                {isAdmin ? 'Для администратора списаний нет.' : 'Сейчас бесплатно. Стоимость будет указана перед запуском.'}
+                <br />Создавая бота, вы принимаете условия{' '}
+                <a href="/legal/offer" target="_blank" rel="noreferrer" className="font-medium text-primary underline-offset-2 hover:underline">публичной оферты</a>.
+              </p>
+            </footer>
+          </form>
         </motion.section>
       </div>
     </>

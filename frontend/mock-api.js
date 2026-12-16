@@ -33,6 +33,9 @@
     sales: 12,
     revenue: 18000,
   };
+  const drafts = new Map();
+  let nextBotId = botPayload.id + 1;
+  const bots = () => [botPayload, ...drafts.values()];
   const user = {
     telegram_id: 777,
     subscription_status: 'active',
@@ -84,9 +87,25 @@
     const method = (init && init.method) || 'GET';
     const ok = (body) => new Response(JSON.stringify(body), { status: 200, headers: { 'Content-Type': 'application/json' } });
 
-    if (path === '/api/auth') return ok({ status: 'ok', user, bots: [botPayload] });
-    if (path === '/api/bots' && method === 'GET') return ok({ bots: [botPayload] });
-    if (path === '/api/bots' && method === 'POST') return ok(botPayload);
+    if (path === '/api/auth') return ok({ status: 'ok', user, bots: bots() });
+    if (path === '/api/bots' && method === 'GET') return ok({ bots: bots() });
+    if (path === '/api/bots' && method === 'POST') {
+      const body = JSON.parse(String(init?.body || '{}'));
+      const id = nextBotId++;
+      const draft = { id, displayName: body.displayName, platform: body.platform ?? 'telegram', username: null, status: 'inactive', mediaSyncDone: false };
+      drafts.set(id, draft);
+      return ok(draft);
+    }
+    const draftMatch = path.match(/^\/api\/bots\/(\d+)(?:\/(funnel|quote|max))?(?:[?].*)?$/);
+    const draft = draftMatch ? drafts.get(Number(draftMatch[1])) : null;
+    if (draft && draftMatch) {
+      switch (draftMatch[2]) {
+        case 'funnel': return ok(funnel);
+        case 'quote': return ok({ scenarioType: 'sales_funnel', platforms: [draft.platform], currency: 'RUB', lineItems: [{ code: 'sales_funnel_base', amountMinor: 99000 }], subtotalMinor: 99000, totalMinor: 99000, checkoutAvailable: false });
+        case 'max': return ok({ connected: false, maxBotId: null });
+        default: return ok(draft);
+      }
+    }
     if (path.startsWith('/api/bots/14/funnel')) {
       if (method === 'GET') return ok(funnel);
       return ok({ status: 'ok', funnelComplete: false, botStatus: 'inactive', stopped: false, readinessReasons: [] });

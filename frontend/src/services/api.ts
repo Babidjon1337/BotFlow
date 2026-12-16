@@ -1,4 +1,4 @@
-import type { FunnelNode, TariffItem, TariffMetrics } from "../types";
+import type { BotPlatform, FunnelNode, TariffItem, TariffMetrics } from "../types";
 import type { ApiBot } from "./botMapper";
 
 export type SubscriptionStatus = "none" | "active" | "expired";
@@ -597,6 +597,7 @@ export const apiService = {
   async createBot(data: {
     token?: string;
     displayName: string;
+    platform?: BotPlatform;
     paymentProvider?: string;
     paymentCreds?: Record<string, unknown>;
     offerUrl?: string;

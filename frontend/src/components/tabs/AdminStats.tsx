@@ -822,10 +822,7 @@ export function AdminStats() {
             try {
               const newBot = await apiService.createBot({
                 displayName: botData.displayName,
-                token: botData.token,
-                paymentProvider: botData.paymentProvider,
-                paymentCreds: botData.paymentCreds,
-                offerUrl: botData.offerUrl,
+                platform: botData.platform,
                 ownerUserId: selectedUser.user.id,
               });
               setIsCreateBotForUserOpen(false);
@@ -835,6 +832,7 @@ export function AdminStats() {
             } catch (err) {
               setToastType("error");
               setToastMessage(err instanceof Error ? err.message : "Не удалось создать бота.");
+              throw err;
             }
           }}
         />

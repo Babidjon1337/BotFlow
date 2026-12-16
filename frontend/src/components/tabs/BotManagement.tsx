@@ -242,7 +242,8 @@ export const BotManagement = () => {
                           </AnimatePresence>
                         </div>
                         <span className="text-[12px] sm:text-[13px] md:text-[14px] font-medium text-[var(--color-foreground-secondary)] truncate block w-full">
-                          @{bot.username?.replace("@", "") || "username"}
+                          {bot.platform === 'max' ? 'MAX' : 'Telegram'} ·{' '}
+                          {bot.username && bot.username !== '@unknown' ? `@${bot.username.replace(/^@/, '')}` : 'Не подключён'}
                         </span>
                       </div>
                     </div>

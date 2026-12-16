@@ -495,7 +495,7 @@ export default function App() {
             )}
             {resolvedRoute.level === 'bot' && resolvedRoute.view === 'integrations' && appState.activeBot && (
               <BotIntegrationsScreen
-                key="integrations"
+                key={`integrations-${appState.activeBot.id}`}
                 bot={appState.activeBot}
               />
             )}
@@ -540,23 +540,7 @@ export default function App() {
               const sourceWorkspaceGeneration = getFunnelWorkspaceGeneration();
               const { apiService } = await import('./services/api');
               const createdBot = await apiService.createBot(botData);
-              const newBot = {
-                id: String(createdBot.id),
-                name: createdBot.displayName || 'Без имени',
-                username: createdBot.username || '@unknown',
-                status: 'inactive' as const,
-                usersCount: 0,
-                isTokenLocked: false,
-                paymentProvider: createdBot.paymentProvider,
-                hasPaymentCredentials: createdBot.hasPaymentCredentials === true,
-                tokenPreview: createdBot.tokenPreview,
-                paymentCredentialsPreview: createdBot.paymentCredentialsPreview,
-                offerUrl: createdBot.offerUrl,
-                offerInstallments: createdBot.offerInstallments,
-                funnelComplete: false,
-                mediaSyncDone: false,
-                botUrl: createdBot.botUrl,
-              };
+              const newBot = mapApiBot(createdBot);
               const canActivateCreatedBot = getFunnelWorkspaceGeneration() === sourceWorkspaceGeneration;
               setAppState(prev => ({
                 ...prev,
@@ -566,8 +550,8 @@ export default function App() {
               }));
               setSheet(null);
               if (canActivateCreatedBot) {
-                setRoute({ level: 'bot', view: 'scenario' });
-                setToastMessage('Бот создан. Подключите платформу и заполните сценарий.');
+                setRoute({ level: 'bot', view: 'overview' });
+                setToastMessage('Черновик создан. Подключите бота и заполните сценарий.');
               } else {
                 setToastMessage('Бот создан и добавлен в список.');
               }
