@@ -741,7 +741,7 @@ export function AdminStats() {
                   setSection(item.id);
                 }}
                 aria-current={active ? "page" : undefined}
-                className={`relative min-h-10 rounded-lg px-3 text-sm font-semibold transition-colors ${
+                className={`relative min-h-11 rounded-lg px-3 text-sm font-semibold transition-colors ${
                   active
                     ? "bg-[var(--color-surface-2)] text-[var(--color-foreground)]"
                     : "text-[var(--color-foreground-secondary)] hover:bg-[var(--color-surface-2)] hover:text-[var(--color-foreground)]"
@@ -753,7 +753,7 @@ export function AdminStats() {
           })}
         </nav>
         {(section === "payments" || section === "operations") ? <nav className="mt-3 flex gap-1 rounded-xl bg-[var(--color-surface-2)] p-1" aria-label="Разделы оплат">
-          {([{ id: "payments", label: "История оплат" }, { id: "operations", label: "Проблемы выдачи" }] as const).map((item) => <button key={item.id} type="button" onClick={() => setSection(item.id)} aria-current={section === item.id ? "page" : undefined} className={`min-h-9 rounded-lg px-3 text-xs font-semibold transition-colors ${section === item.id ? "bg-[var(--color-surface)] text-[var(--color-foreground)] shadow-sm" : "text-[var(--color-foreground-secondary)] hover:text-[var(--color-foreground)]"}`}>{item.label}</button>)}
+          {([{ id: "payments", label: "История оплат" }, { id: "operations", label: "Проблемы выдачи" }] as const).map((item) => <button key={item.id} type="button" onClick={() => setSection(item.id)} aria-current={section === item.id ? "page" : undefined} className={`min-h-11 rounded-lg px-3 text-xs font-semibold transition-colors ${section === item.id ? "bg-[var(--color-surface)] text-[var(--color-foreground)] shadow-sm" : "text-[var(--color-foreground-secondary)] hover:text-[var(--color-foreground)]"}`}>{item.label}</button>)}
         </nav> : null}
       </header>
 
@@ -848,24 +848,30 @@ function Overview({ overview, operations, loading, onNavigate, onRetryOperation,
     { label: "Владельцы ботов", value: overview?.users_total, icon: Users, note: "Зарегистрированы в BotFlow" },
     { label: "Активные боты", value: overview ? `${overview.bots_active} / ${overview.bots_total}` : null, icon: Bot, note: "Активны сейчас" },
     { label: "Оплаты BotFlow", value: overview ? formatAmount(overview.saas_revenue) : null, icon: CreditCard, note: "Успешно за всё время" },
-    { label: "Требуют внимания", value: overview?.operations_requiring_attention, icon: AlertTriangle, note: "Выдача доступа или уведомление" },
   ];
+  const attentionCount = overview?.operations_requiring_attention;
   return (
-    <div className="space-y-8">
-      <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+    <div className="space-y-4 sm:space-y-6">
+      <Section
+        title="Требуют внимания"
+        description="Оплаты подтверждены, но выдача доступа или уведомление ещё не завершены."
+        headerAction={!loading && attentionCount != null && attentionCount > 0 ? (
+          <StatusBadge tone="warning">{attentionCount} в очереди</StatusBadge>
+        ) : undefined}
+      >
+        {loading ? <RowsSkeleton count={2} /> : operations.length ? <div className="divide-y divide-[var(--color-border)]">{operations.map((operation) => <OperationRow key={operation.payment_id} operation={operation} onRetry={onRetryOperation} busy={retryingOperationId === operation.payment_id} />)}</div> : <EmptyState icon={<CheckCircle2 size={21} />} title="Незавершённых операций нет" description="Когда после оплаты потребуется повторить выдачу доступа или уведомление, запись появится здесь." />}
+        {!loading && operations.length ? <button type="button" onClick={() => onNavigate("operations")} className="mt-2 inline-flex min-h-11 items-center rounded-md text-sm font-semibold text-[var(--color-primary)] hover:underline focus-visible:ring-2 focus-visible:ring-[var(--color-primary)]">Открыть все операции</button> : null}
+      </Section>
+      <section aria-label="Сводка работы платформы" className="grid gap-3 sm:grid-cols-3">
         {metrics.map(({ label, value, icon: Icon, note }) => (
-          <article key={label} className="rounded-2xl border border-[var(--color-border)] bg-[var(--color-surface)] p-5 shadow-[var(--shadow-card)]">
-            <Icon size={18} className="mb-5 text-[var(--color-primary)]" aria-hidden="true" />
+          <article key={label} className="rounded-2xl border border-[var(--color-border)] bg-[var(--color-surface)] p-3 shadow-[var(--shadow-card)] sm:p-5">
+            <Icon size={18} className="mb-2 text-[var(--color-primary)] sm:mb-5" aria-hidden="true" />
             <p className="font-accent text-[22px] font-semibold leading-none tracking-[-0.01em] tabular-nums text-[var(--color-foreground)]">{loading || value === null ? "—" : value}</p>
             <h2 className="mt-2 text-sm font-semibold text-[var(--color-foreground)]">{label}</h2>
             <p className="mt-1 text-xs leading-5 text-[var(--color-foreground-secondary)]">{note}</p>
           </article>
         ))}
-      </div>
-      <Section title="Операции, требующие внимания" description="Оплаченные заказы, где выдача доступа или уведомление ещё не завершены.">
-        {loading ? <RowsSkeleton count={2} /> : operations.length ? <div className="divide-y divide-[var(--color-border)]">{operations.map((operation) => <OperationRow key={operation.payment_id} operation={operation} onRetry={onRetryOperation} busy={retryingOperationId === operation.payment_id} />)}</div> : <EmptyState icon={<CheckCircle2 size={21} />} title="Незавершённых операций нет" description="Когда после оплаты потребуется повторить выдачу доступа или уведомление, запись появится здесь." />}
-        {!loading && operations.length ? <button type="button" onClick={() => onNavigate("operations")} className="mt-4 text-sm font-semibold text-[var(--color-primary)] hover:underline">Открыть все операции</button> : null}
-      </Section>
+      </section>
     </div>
   );
 }
@@ -2034,8 +2040,67 @@ function Trash2Icon() {
   return <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M3 6h18" /><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6" /><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2" /></svg>;
 }
 
+function PaymentStatus({ status }: { status: AdminSaasPayment["status"] }) {
+  return (
+    <StatusBadge tone={status === "succeeded" ? "success" : status === "failed" ? "danger" : "warning"}>
+      {status === "succeeded" ? "Оплачен" : status === "failed" ? "Ошибка" : "Ожидает"}
+    </StatusBadge>
+  );
+}
+
 function PaymentsSection({ payments, total, page, onPageChange, loading }: { payments: AdminSaasPayment[]; total: number; page: number; onPageChange: (page: number) => void; loading: boolean }) {
-  return <Section title="Подписки BotFlow" description="Оплаты подписок владельцев ботов. Статус подтверждает платёжная система.">{loading ? <RowsSkeleton count={5} /> : payments.length ? <><div className="mt-2 overflow-x-auto"><table className="w-full min-w-[720px] text-left text-sm"><thead className="border-b border-[var(--color-border)] text-xs font-semibold text-[var(--color-foreground-tertiary)]"><tr><th className="pb-3">Пользователь</th><th className="pb-3">Продукт</th><th className="pb-3">Сумма</th><th className="pb-3">Статус</th><th className="pb-3">Дата</th></tr></thead><tbody>{payments.map((payment) => <tr key={payment.id} className="border-b border-[var(--color-border)] last:border-0"><td className="py-4 font-semibold tabular-nums text-[var(--color-foreground)]">{payment.user_telegram_id}</td><td className="py-4 text-[var(--color-foreground)]">{productName[payment.product]}</td><td className="py-4 font-semibold tabular-nums text-[var(--color-foreground)]">{formatAmount(payment.amount, payment.currency)}</td><td className="py-4"><StatusBadge tone={payment.status === "succeeded" ? "success" : payment.status === "failed" ? "danger" : "warning"}>{payment.status === "succeeded" ? "Оплачен" : payment.status === "failed" ? "Ошибка" : "Ожидает"}</StatusBadge></td><td className="py-4 text-[var(--color-foreground-secondary)]">{formatDate(payment.paid_at ?? payment.created_at)}</td></tr>)}</tbody></table></div><Pagination page={page} total={total} onChange={onPageChange} /></> : <EmptyState icon={<CreditCard size={21} />} title="Платежей пока нет" description="После создания первого счёта здесь появится реальная история SaaS-платежей." />}</Section>;
+  return (
+    <Section title="Подписки BotFlow" description="Оплаты подписок владельцев ботов. Статус подтверждает платёжная система.">
+      {loading ? <RowsSkeleton count={5} /> : payments.length ? (
+        <>
+          <div className="@container">
+            <ul className="divide-y divide-[var(--color-border)] @min-[760px]:hidden">
+              {payments.map((payment) => (
+                <li key={payment.id} className="py-3 first:pt-0 last:pb-0">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <p className="min-w-0 break-words text-sm font-semibold tabular-nums text-[var(--color-foreground)]">
+                      Telegram ID: {payment.user_telegram_id}
+                    </p>
+                    <PaymentStatus status={payment.status} />
+                  </div>
+                  <div className="mt-1 flex flex-wrap items-baseline justify-between gap-x-2 gap-y-1">
+                    <p className="min-w-0 break-words text-sm text-[var(--color-foreground)]">{productName[payment.product]}</p>
+                    <p className="font-semibold tabular-nums text-[var(--color-foreground)]">{formatAmount(payment.amount, payment.currency)}</p>
+                  </div>
+                  <p className="mt-1 text-xs text-[var(--color-foreground-secondary)]">{formatDate(payment.paid_at ?? payment.created_at)}</p>
+                </li>
+              ))}
+            </ul>
+            <div className="mt-2 hidden @min-[760px]:block">
+              <table className="w-full text-left text-sm">
+                <thead className="border-b border-[var(--color-border)] text-xs font-semibold text-[var(--color-foreground-tertiary)]">
+                  <tr>
+                    <th scope="col" className="pb-3">Пользователь</th>
+                    <th scope="col" className="pb-3">Продукт</th>
+                    <th scope="col" className="pb-3">Сумма</th>
+                    <th scope="col" className="pb-3">Статус</th>
+                    <th scope="col" className="pb-3">Дата</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {payments.map((payment) => (
+                    <tr key={payment.id} className="border-b border-[var(--color-border)] last:border-0">
+                      <td className="py-4 font-semibold tabular-nums text-[var(--color-foreground)]">{payment.user_telegram_id}</td>
+                      <td className="py-4 text-[var(--color-foreground)]">{productName[payment.product]}</td>
+                      <td className="py-4 font-semibold tabular-nums text-[var(--color-foreground)]">{formatAmount(payment.amount, payment.currency)}</td>
+                      <td className="py-4"><PaymentStatus status={payment.status} /></td>
+                      <td className="py-4 text-[var(--color-foreground-secondary)]">{formatDate(payment.paid_at ?? payment.created_at)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+          <Pagination page={page} total={total} onChange={onPageChange} />
+        </>
+      ) : <EmptyState icon={<CreditCard size={21} />} title="Платежей пока нет" description="После создания первого счёта здесь появится реальная история SaaS-платежей." />}
+    </Section>
+  );
 }
 
 function OperationsSection({ operations, total, page, onPageChange, loading, onRetryOperation, retryingOperationId }: { operations: AdminOperation[]; total: number; page: number; onPageChange: (page: number) => void; loading: boolean; onRetryOperation: (operation: AdminOperation) => void; retryingOperationId: string | null }) {
@@ -2882,11 +2947,14 @@ function SearchInput({ value, onChange, placeholder }: { value: string; onChange
   );
 }
 
-function Section({ title, description, children }: { title: string; description: string; children: ReactNode }) {
+function Section({ title, description, headerAction, children }: { title: string; description: string; headerAction?: ReactNode; children: ReactNode }) {
   return (
     <section className="rounded-2xl border border-[var(--color-border)] bg-[var(--color-surface)] p-5 md:p-6 shadow-[var(--shadow-card)]">
       <header className="mb-5">
-        <h2 className="text-base font-bold tracking-[-0.01em] text-[var(--color-foreground)]">{title}</h2>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h2 className="text-base font-bold tracking-[-0.01em] text-[var(--color-foreground)]">{title}</h2>
+          {headerAction}
+        </div>
         <p className="mt-1 max-w-2xl text-sm leading-6 text-[var(--color-foreground-secondary)]">{description}</p>
       </header>
       {children}
