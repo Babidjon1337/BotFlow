@@ -65,7 +65,7 @@ export function AppShell({
   useEffect(() => {
     const nav = botNavRef.current;
     const active = nav?.querySelector('[aria-current="page"]');
-    if (!nav || !active) return;
+    if (!nav || !active || nav.scrollWidth <= nav.clientWidth) return;
     const bounds = nav.getBoundingClientRect();
     const selected = active.getBoundingClientRect();
     if (selected.left < bounds.left + 8 || selected.right > bounds.right - 8) {
@@ -101,7 +101,7 @@ export function AppShell({
           <nav
             aria-label="Разделы бота"
             ref={botNavRef}
-            className="flex min-w-0 shrink-0 items-center gap-1.5 overflow-x-auto [scrollbar-width:thin] border-b border-border bg-card px-3 py-2 lg:px-8"
+            className="grid min-w-0 shrink-0 grid-cols-3 gap-1 border-b border-border bg-card px-3 py-2 md:flex md:items-center md:gap-1.5 md:overflow-x-auto md:[scrollbar-width:thin] lg:px-8"
           >
             {BOT_VIEWS.map(view => {
               const active = route.view === view.id;
@@ -116,10 +116,10 @@ export function AppShell({
                   onClick={() => !disabled && onBotView(view.id)}
                   aria-current={active ? 'page' : undefined}
                   className={cn(
-                    'group nav-tone relative flex shrink-0 cursor-pointer items-center gap-2 rounded-xl px-3.5 py-1.5 text-xs sm:text-sm select-none transition-all duration-200',
+                    'group nav-tone relative flex min-w-0 shrink-0 cursor-pointer items-center justify-center gap-2 rounded-xl px-3.5 py-1.5 text-xs sm:text-sm select-none transition-all duration-200 focus-visible:outline-2 focus-visible:outline-ring max-md:min-h-11 max-md:flex-col max-md:gap-0.5 max-md:px-1 max-md:text-[11px] max-md:leading-tight',
                     BOT_VIEW_TONES[view.id] ?? 'nav-tone',
                     active
-                      ? 'scale-[1.05] font-bold text-foreground shadow-2xs'
+                      ? 'font-bold text-foreground shadow-2xs md:scale-[1.05]'
                       : 'font-medium text-fg-secondary hover:bg-muted/60 hover:text-foreground active:scale-[0.98]',
                     disabled && 'cursor-not-allowed opacity-50 hover:bg-transparent',
                   )}
