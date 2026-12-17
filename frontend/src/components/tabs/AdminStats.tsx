@@ -129,7 +129,7 @@ function auditSummary(entry: AdminAuditEntry): string | null {
 
 export function AdminStats() {
   const { setToastMessage, setToastType, setActiveTab, selectBot, setSheet, setAdminOrigin } = useAppState();
-  const { showConfirm } = useAlert();
+  const { showAlert, showConfirm } = useAlert();
   const [section, setSectionState] = useState<AdminSection>(() => {
     const saved = sessionStorage.getItem("botflow_admin_section");
     return (saved as AdminSection) || "overview";
@@ -175,7 +175,9 @@ export function AdminStats() {
     | null
   >(null);
   const [grantBusy, setGrantBusy] = useState(false);
-  const [isCreateBotForUserOpen, setIsCreateBotForUserOpen] = useState(false);
+  const [createBotOwner, setCreateBotOwner] = useState<AdminUser | null>(null);
+  const profileRequest = useRef(0);
+  const deletingBots = useRef(new Set<number>());
 
   const handleEditFunnel = useCallback(
     async (bot: AdminBot) => {
@@ -327,13 +329,19 @@ export function AdminStats() {
   );
 
   const loadUserProfile = useCallback(async (userId: number) => {
+    if (sessionStorage.getItem("botflow_admin_user_id") !== String(userId)) return;
+    const generation = ++profileRequest.current;
+    const isCurrent = () => generation === profileRequest.current &&
+      sessionStorage.getItem("botflow_admin_user_id") === String(userId);
     setSelectedUserState("loading");
     setSelectedUserError(null);
     try {
       const detail = await apiService.getAdminUserDetail(userId);
+      if (!isCurrent()) return;
       setSelectedUser(detail);
       setSelectedUserState("ready");
     } catch (requestError) {
+      if (!isCurrent()) return;
       const message = requestError instanceof Error ? requestError.message : "Не удалось открыть профиль пользователя.";
       setSelectedUserError(message);
       setSelectedUserState("error");
@@ -344,12 +352,15 @@ export function AdminStats() {
 
   const openUserProfile = useCallback((user: AdminUser) => {
     sessionStorage.setItem("botflow_admin_user_id", String(user.id));
+    setCreateBotOwner(null);
     setSelectedUser({ user, bots: [] });
     void loadUserProfile(user.id);
   }, [loadUserProfile]);
 
   const closeUserProfile = useCallback(() => {
     sessionStorage.removeItem("botflow_admin_user_id");
+    profileRequest.current += 1;
+    setCreateBotOwner(null);
     setSelectedUser(null);
     setSelectedUserState("idle");
     setSelectedUserError(null);
@@ -367,10 +378,11 @@ export function AdminStats() {
   useEffect(() => {
     const tg = (window as Window & { Telegram?: { WebApp?: { BackButton?: { show: () => void; hide: () => void; onClick: (cb: () => void) => void; offClick: (cb: () => void) => void } } } }).Telegram?.WebApp;
     const backButton = tg?.BackButton;
-    if (!backButton) return;
+    // BotCreateSheet owns the native Back button while it is open, including its busy guard.
+    if (!backButton || createBotOwner) return;
 
     const canGoBack = Boolean(
-      selectedUser || actionUser || grantTarget || isCreateBotForUserOpen || section !== "overview"
+      selectedUser || actionUser || grantTarget || section !== "overview"
     );
 
     if (canGoBack) {
@@ -380,8 +392,6 @@ export function AdminStats() {
           setActionUser(null);
         } else if (grantTarget) {
           setGrantTarget(null);
-        } else if (isCreateBotForUserOpen) {
-          setIsCreateBotForUserOpen(false);
         } else if (selectedUser) {
           closeUserProfile();
         } else if (section !== "overview") {
@@ -395,7 +405,54 @@ export function AdminStats() {
     } else {
       backButton.hide();
     }
-  }, [selectedUser, actionUser, grantTarget, isCreateBotForUserOpen, section, closeUserProfile, setSection]);
+  }, [selectedUser, actionUser, grantTarget, createBotOwner, section, closeUserProfile, setSection]);
+
+  const confirmCreateBotForOwner = useCallback((owner: AdminUser) => {
+    const label = owner.username ? `@${owner.username.replace(/^@/, "")}` : `TG ID ${owner.telegram_id}`;
+    showConfirm({
+      title: "Создать бота для пользователя?",
+      message: `Черновик появится у ${label} (владелец #${owner.id}), а не в вашем аккаунте. Оплата не списывается.`,
+      confirmText: "К настройке",
+      cancelText: "Отмена",
+      onConfirm: () => {
+        if (sessionStorage.getItem("botflow_admin_user_id") === String(owner.id)) setCreateBotOwner(owner);
+      },
+    });
+  }, [showConfirm]);
+
+  const requestDeleteOwnerBot = useCallback((owner: AdminUser, bot: AdminBot) => {
+    if (bot.owner_id !== owner.id || deletingBots.current.has(bot.id)) return;
+    const label = owner.username ? `@${owner.username.replace(/^@/, "")}` : `TG ID ${owner.telegram_id}`;
+    showConfirm({
+      title: "Удалить бота навсегда?",
+      type: "danger",
+      message: `«${bot.display_name}» (#${bot.id}), владелец ${label} (#${owner.id}). Сценарий и аудитория будут удалены из BotFlow без восстановления. Если есть оплаты, подписки или незавершённые операции, бот останется в системе.`,
+      confirmText: "Удалить навсегда",
+      cancelText: "Отмена",
+      onConfirm: () => {
+        if (deletingBots.current.has(bot.id) || sessionStorage.getItem("botflow_admin_user_id") !== String(owner.id)) return;
+        deletingBots.current.add(bot.id);
+        setBotActionId(bot.id);
+        void (async () => {
+          try {
+            await apiService.deleteAdminOwnerBot(owner.id, bot.id);
+            setToastType("success");
+            setToastMessage(`Бот «${bot.display_name}» удалён из BotFlow.`);
+            await loadUserProfile(owner.id);
+          } catch (err) {
+            showAlert({
+              title: "Бот не удалён",
+              type: "warning",
+              message: err instanceof Error ? err.message : "Не удалось удалить бота.",
+            });
+          } finally {
+            deletingBots.current.delete(bot.id);
+            setBotActionId((current) => current === bot.id ? null : current);
+          }
+        })();
+      },
+    });
+  }, [loadUserProfile, setToastMessage, setToastType, showAlert, showConfirm]);
 
   const applyUserAction = useCallback(async (data: { stopActiveBots?: boolean }) => {
     if (!actionUser) return;
@@ -779,7 +836,8 @@ export function AdminStats() {
             onOpenIntegrations={handleOpenBotIntegrations}
             onOpenWorkspace={handleOpenBotWorkspace}
             onOpenSettings={handleOpenBotSettings}
-            onAddBot={() => setIsCreateBotForUserOpen(true)}
+            onAddBot={selectedUser.user.is_disabled ? undefined : () => confirmCreateBotForOwner(selectedUser.user)}
+            onDeleteBot={(bot) => requestDeleteOwnerBot(selectedUser.user, bot)}
             onManageVip={handleManageVip}
             onManageFreeSlots={handleManageFreeSlots}
           />
@@ -815,25 +873,20 @@ export function AdminStats() {
           }}
         />
       ) : null}
-      {isCreateBotForUserOpen && selectedUser ? (
+      {createBotOwner && section === "users" ? (
         <BotCreateSheet
-          onClose={() => setIsCreateBotForUserOpen(false)}
+          key={createBotOwner.id}
+          onClose={() => setCreateBotOwner(null)}
           onCreate={async (botData) => {
-            try {
-              const newBot = await apiService.createBot({
-                displayName: botData.displayName,
-                platform: botData.platform,
-                ownerUserId: selectedUser.user.id,
-              });
-              setIsCreateBotForUserOpen(false);
-              setToastType("success");
-              setToastMessage(`Бот «${newBot.displayName}» успешно создан для пользователя.`);
-              await loadUserProfile(selectedUser.user.id);
-            } catch (err) {
-              setToastType("error");
-              setToastMessage(err instanceof Error ? err.message : "Не удалось создать бота.");
-              throw err;
+            const owner = createBotOwner;
+            if (sessionStorage.getItem("botflow_admin_user_id") !== String(owner.id)) {
+              throw new Error("Профиль изменился. Откройте карточку владельца заново.");
             }
+            const newBot = await apiService.createAdminOwnerBot(owner.id, botData);
+            setCreateBotOwner(null);
+            setToastType("success");
+            setToastMessage(`Черновик «${newBot.display_name}» создан для пользователя #${owner.id}.`);
+            await loadUserProfile(owner.id);
           }}
         />
       ) : null}
@@ -1097,6 +1150,7 @@ function UserProfileScreen({
   onOpenWorkspace,
   onOpenSettings,
   onAddBot,
+  onDeleteBot,
   onManageVip,
   onManageFreeSlots,
 }: {
@@ -1118,6 +1172,7 @@ function UserProfileScreen({
   onOpenWorkspace?: (bot: AdminBot) => void;
   onOpenSettings?: (bot: AdminBot) => void;
   onAddBot?: () => void;
+  onDeleteBot: (bot: AdminBot) => void;
   onManageVip: (action: "grant" | "revoke", days?: number, isPermanent?: boolean) => void;
   onManageFreeSlots: (direction: "grant" | "revoke", quantity: number) => void;
 }) {
@@ -1389,6 +1444,7 @@ function UserProfileScreen({
                       onOpenIntegrations={onOpenIntegrations}
                       onOpenWorkspace={onOpenWorkspace}
                       onOpenSettings={onOpenSettings}
+                      onDelete={onDeleteBot}
                     />
                   ))}
                 </div>
@@ -1826,6 +1882,7 @@ function AdminBotRow({
   onOpenIntegrations,
   onOpenWorkspace: _onOpenWorkspace,
   onOpenSettings: _onOpenSettings,
+  onDelete,
 }: {
   bot: AdminBot;
   busy: boolean;
@@ -1840,6 +1897,7 @@ function AdminBotRow({
   onOpenIntegrations?: (bot: AdminBot) => void;
   onOpenWorkspace?: (bot: AdminBot) => void;
   onOpenSettings?: (bot: AdminBot) => void;
+  onDelete?: (bot: AdminBot) => void;
 }) {
   const isActive = bot.status === "active";
   const [menuOpen, setMenuOpen] = useState(false);
@@ -1890,6 +1948,7 @@ function AdminBotRow({
           </div>
           <p className="mt-1 break-words text-xs leading-5 text-[var(--color-foreground-secondary)]">
             {bot.username ? `@${bot.username.replace(/^@/, "")}` : "Username не задан"}
+            {bot.platform ? ` · ${bot.platform === "max" ? "MAX" : "Telegram"}` : ""}
             {showOwner ? ` · Владелец: ${bot.owner_telegram_id}` : ""} · Лидов в CRM: {bot.users_count}
           </p>
           <p className="mt-0.5 text-xs leading-5 text-[var(--color-foreground-secondary)]">
@@ -1952,6 +2011,17 @@ function AdminBotRow({
               <>
                 <div className="fixed inset-0 z-40" role="presentation" onClick={() => setMenuOpen(false)} />
                 <div className="absolute right-0 top-[calc(100%+6px)] z-50 w-56 rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] p-1.5 shadow-xl">
+                  {onDelete ? (
+                    <button
+                      type="button"
+                      onClick={() => { setMenuOpen(false); onDelete(bot); }}
+                      disabled={busy}
+                      className="flex min-h-11 w-full items-center gap-2 rounded-lg px-2.5 text-left text-xs font-semibold text-[var(--color-danger)] hover:bg-[var(--color-surface-2)] disabled:opacity-60"
+                    >
+                      <Trash2 size={14} aria-hidden="true" /> Удалить бота навсегда…
+                    </button>
+                  ) : null}
+
                   {/* • Проверить готовность */}
                   <button
                     type="button"

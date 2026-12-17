@@ -125,6 +125,19 @@ class AdminUserGrantBotRequest(BaseModel):
     model_config = ConfigDict(populate_by_name=True)
 
 
+class AdminBotCreateRequest(BaseModel):
+    display_name: str = Field(..., min_length=1, max_length=255, alias="displayName")
+    platform: Literal["telegram", "max"]
+
+    model_config = ConfigDict(populate_by_name=True, str_strip_whitespace=True, extra="forbid")
+
+
+class AdminBotDeleteRequest(BaseModel):
+    confirm_bot_id: int = Field(..., gt=0, strict=True, alias="confirmBotId")
+
+    model_config = ConfigDict(extra="forbid")
+
+
 class AdminBotActionRequest(BaseModel):
     action: Literal["start", "stop", "reinstall_webhook"]
 
@@ -158,7 +171,7 @@ class BotCreateApiRequest(BaseModel):
     offer_installments: bool = Field(default=False, alias="offerInstallments")
     payment_provider: Optional[str] = Field(None, alias="paymentProvider")
     payment_creds: Optional[Dict[str, Any]] = Field(default=None, alias="paymentCreds")
-    owner_user_id: Optional[int] = Field(None, alias="ownerUserId")
+    owner_user_id: Optional[int] = Field(None, gt=0, alias="ownerUserId")
 
     model_config = ConfigDict(populate_by_name=True)
 

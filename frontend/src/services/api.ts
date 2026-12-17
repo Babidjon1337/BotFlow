@@ -183,6 +183,7 @@ export interface AdminBot {
   owner_id: number;
   owner_telegram_id: number;
   display_name: string;
+  platform?: BotPlatform;
   username: string | null;
   tg_bot_id: number | null;
   status: "draft" | "active" | "archived";
@@ -441,6 +442,20 @@ export const apiService = {
     return fetchApi<{ status: string; message: string }>(
       `/api/admin/bots/${botId}/subscription`,
       { method: "DELETE" },
+    );
+  },
+
+  async createAdminOwnerBot(ownerId: number, data: { displayName: string; platform: BotPlatform }) {
+    return fetchApi<AdminBot>(`/api/admin/users/${ownerId}/bots`, {
+      method: "POST",
+      body: JSON.stringify(data),
+    });
+  },
+
+  async deleteAdminOwnerBot(ownerId: number, botId: number) {
+    return fetchApi<{ status: string; botId: number; message: string }>(
+      `/api/admin/users/${ownerId}/bots/${botId}/delete`,
+      { method: "POST", body: JSON.stringify({ confirmBotId: botId }) },
     );
   },
 

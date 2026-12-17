@@ -301,6 +301,25 @@ async def register_bot_config(
         return bot
 
 
+def new_draft_funnel() -> dict:
+    """Create isolated empty scenario data for a new bot."""
+    # Схема по умолчанию (пустой V2)
+    return {
+        "version": 2,
+        "nodes": [
+            {
+                "id": "start",
+                "step": "Старт",
+                "subtitle": "Первое сообщение",
+                "delay_seconds": 0,
+                "kind": "message",
+                "content": "",
+                "button_text": "",
+            }
+        ],
+    }
+
+
 async def create_bot_config(
     owner_id: int,
     display_name: str,
@@ -319,21 +338,6 @@ async def create_bot_config(
     ):
         raise BotPlatformConflict("Invalid bot platform or credentials")
     async with async_session() as session:
-        # Схема по умолчанию (пустой V2)
-        default_funnel = {
-            "version": 2,
-            "nodes": [
-                {
-                    "id": "start",
-                    "step": "Старт",
-                    "subtitle": "Первое сообщение",
-                    "delay_seconds": 0,
-                    "kind": "message",
-                    "content": "",
-                    "button_text": "",
-                }
-            ],
-        }
 
         bot = BotConfig(
             owner_id=owner_id,
@@ -347,7 +351,7 @@ async def create_bot_config(
             offer_url=offer_url,
             offer_installments=offer_installments,
             status="draft",
-            funnel_schema=default_funnel,
+            funnel_schema=new_draft_funnel(),
         )
         session.add(bot)
         await session.commit()

@@ -3,16 +3,21 @@
 import uuid
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
+from collections.abc import Awaitable, Callable
 from typing import Any
 
-from sqlalchemy import String, cast, func, or_, select
+from sqlalchemy import String, cast, exists, func, or_, select
 
 from database.models import (
     AdminAuditLog,
     BotConfig,
     BotSubscription,
+    Broadcast,
+    ChatAccessGrant,
     ClientPayment,
+    MaxBotConnection,
     SaasPayment,
+    Subscription,
     User,
     async_session,
 )
@@ -96,6 +101,7 @@ def _admin_bot_payload(
         "owner_telegram_id": owner_telegram_id,
         "display_name": bot.display_name,
         "username": bot.username,
+        "platform": bot.platform,
         "tg_bot_id": bot.tg_bot_id,
         "status": bot.status,
         "users_count": bot.crm_users_count,
@@ -409,6 +415,111 @@ def _append_audit_entry(
             details=details,
         )
     )
+
+
+class AdminBotLifecycleError(AdminMutationError):
+    """Expected lifecycle block with a safe HTTP status and message."""
+
+    def __init__(self, status_code: int, message: str):
+        super().__init__(message)
+        self.status_code = status_code
+
+
+async def create_admin_owner_bot(
+    *, owner_id: int, display_name: str, platform: str, actor_telegram_id: int,
+) -> tuple[BotConfig, int]:
+    """Create a draft and audit it atomically, without spending owner entitlements."""
+    from database.requests.bot_rq import new_draft_funnel
+
+    display_name = display_name.strip()
+    if not display_name or len(display_name) > 255 or platform not in ("telegram", "max"):
+        raise AdminBotLifecycleError(422, "Укажите название и выберите Telegram или MAX.")
+    async with async_session() as session:
+        async with session.begin():
+            owner = await session.get(User, owner_id, with_for_update=True)
+            if owner is None:
+                raise AdminBotLifecycleError(404, "Пользователь не найден.")
+            if owner.is_disabled:
+                raise AdminBotLifecycleError(409, "Сначала восстановите доступ пользователя к BotFlow.")
+            bot = BotConfig(
+                owner_id=owner.id, display_name=display_name, platform=platform, status="draft",
+                lifecycle_status="draft", funnel_schema=new_draft_funnel(),
+            )
+            session.add(bot)
+            await session.flush()
+            await session.refresh(bot)
+            _append_audit_entry(
+                session, actor_telegram_id=actor_telegram_id, action="bot_created_for_owner",
+                target_type="bot", target_id=bot.id, details={"owner_id": owner.id, "platform": platform},
+            )
+        return bot, owner.telegram_id
+
+
+async def delete_unencumbered_bot(
+    *, owner_id: int, bot_id: int, actor_telegram_id: int | None,
+    detach_webhook: Callable[[BotConfig, MaxBotConnection | None], Awaitable[None]],
+) -> str | None:
+    """Hard-delete only when no money, outstanding access or work can be lost."""
+    async with async_session() as session:
+        async with session.begin():
+            # A row lock also serializes foreign-key child inserts against deletion.
+            bot = await session.get(BotConfig, bot_id, with_for_update=True)
+            if bot is None or bot.owner_id != owner_id:
+                raise AdminBotLifecycleError(404, "Бот не найден у этого владельца.")
+
+            paid = exists().where(
+                ClientPayment.bot_id == bot.id,
+                or_(ClientPayment.amount > 0, ClientPayment.provider != "free"),
+            )
+            subscriptions = exists().where(Subscription.bot_id == bot.id)
+            platform_payments = exists().where(SaasPayment.bot_id == bot.id)
+            platform_subscription = exists().where(
+                BotSubscription.bot_id == bot.id,
+                or_(BotSubscription.auto_renew.is_(True), BotSubscription.amount_rub > 0),
+            )
+            access = exists().where(
+                ChatAccessGrant.bot_id == bot.id, ChatAccessGrant.status.in_(("issued", "active", "revoking")),
+            )
+            # A failed/sent broadcast can be requeued without inserting a new
+            # foreign-key row. Lock existing broadcasts before checking runnable work.
+            await session.execute(select(Broadcast.id).where(Broadcast.bot_id == bot.id).with_for_update())
+            broadcast = exists().where(
+                Broadcast.bot_id == bot.id, Broadcast.status.in_(("queued", "scheduled", "sending")),
+            )
+            delivery = exists().where(
+                ClientPayment.bot_id == bot.id,
+                or_(ClientPayment.fulfillment_status.in_(("pending", "retry", "processing")),
+                    ClientPayment.owner_notification_status.in_(("pending", "retry", "processing"))),
+            )
+            flags = (await session.execute(select(
+                or_(paid, subscriptions, platform_payments, platform_subscription), access, broadcast, delivery,
+            ))).one()
+            if flags[0]:
+                raise AdminBotLifecycleError(
+                    409, "У бота есть оплаты или подписки. Удаление недоступно: финансовая история должна сохраниться.",
+                )
+            if bot.status == "active" or bot.lifecycle_status == "published":
+                raise AdminBotLifecycleError(409, "Сначала остановите бота. Активного бота удалить нельзя.")
+            if flags[1]:
+                raise AdminBotLifecycleError(
+                    409, "У бота есть действующий доступ или приглашения. Сначала завершите выдачу и отзыв доступа.",
+                )
+            if flags[2]:
+                raise AdminBotLifecycleError(409, "Сначала отмените или дождитесь окончания рассылок этого бота.")
+            if flags[3]:
+                raise AdminBotLifecycleError(409, "Дождитесь завершения выдачи и уведомлений этого бота.")
+
+            connection = await session.get(MaxBotConnection, bot.id) if bot.platform == "max" else None
+            await detach_webhook(bot, connection)
+            if actor_telegram_id is not None:
+                _append_audit_entry(
+                    session, actor_telegram_id=actor_telegram_id, action="bot_permanently_deleted",
+                    target_type="bot", target_id=bot.id,
+                    details={"owner_id": owner_id, "status": bot.status, "platform": bot.platform},
+                )
+            offer_slug = bot.offer_slug
+            await session.delete(bot)
+        return offer_slug
 
 
 async def set_admin_user_access(

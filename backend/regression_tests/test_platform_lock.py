@@ -64,7 +64,7 @@ async def dashboard(monkeypatch):
 
 @pytest.mark.parametrize("requested,expected", [(None, "telegram"), ("max", "max"), ("telegram", "telegram")])
 async def test_create_persists_platform_and_keeps_owner_and_slot_rules(dashboard, requested, expected):
-    payload = {"displayName": "Shop", "ownerUserId": 999}
+    payload = {"displayName": "Shop"}
     if requested:
         payload["platform"] = requested
     response = await dashboard.post("/api/bots", json=payload)

@@ -29,7 +29,6 @@ from database.requests.bot_rq import (
     get_bot_by_id,
     get_bot_by_tg_id,
     create_user_if_not_exists,
-    get_user_by_id,
     get_user_by_tg_id,
     get_user_bots,
     get_bot_subscription,
@@ -102,6 +101,10 @@ from database.requests.admin_rq import (
     list_admin_users,
     write_admin_audit_log,
     AdminMutationError,
+    AdminBotLifecycleError,
+    _admin_bot_payload,
+    create_admin_owner_bot,
+    delete_unencumbered_bot,
     change_admin_user_lifetime_licenses,
     disable_admin_user_auto_renew,
     extend_admin_user_pro,
@@ -128,6 +131,8 @@ from schemas.api_schemas import (
     AdminUserVipRequest,
     AdminUserAccessRequest,
     AdminBotActionRequest,
+    AdminBotCreateRequest,
+    AdminBotDeleteRequest,
     AdminBotSubscriptionRequest,
     AdminUserGrantBotRequest,
     ManualInvoiceRequest,
@@ -876,6 +881,82 @@ async def grant_admin_user_bot_subscription_endpoint(
         )
     except AdminMutationError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+@api_router.post("/api/admin/users/{user_id}/bots", status_code=201)
+async def admin_create_owner_bot_endpoint(user_id: int, request: Request, body: AdminBotCreateRequest):
+    admin = await get_current_admin(request)
+    try:
+        bot, owner_telegram_id = await create_admin_owner_bot(
+            owner_id=user_id, display_name=body.display_name, platform=body.platform,
+            actor_telegram_id=admin.telegram_id,
+        )
+    except AdminBotLifecycleError as exc:
+        raise HTTPException(exc.status_code, str(exc)) from exc
+    return _admin_bot_payload(bot, owner_telegram_id)
+
+
+async def _detach_botflow_webhook_for_removal(bot, max_connection, request: Request) -> None:
+    """Remove only this BotFlow URL; never erase an external integration."""
+    try:
+        if bot.platform == "max" and max_connection is not None:
+            from services.max_api import MaxAPI, MaxAPIError
+
+            api = MaxAPI(crypto.decrypt(max_connection.token_enc), timeout=5.0)
+            try:
+                await api.delete_webhook(f"{WEBHOOK_URL.rstrip('/')}/webhook/max/{bot.id}")
+            except MaxAPIError as exc:
+                if exc.status_code != 404:
+                    raise
+        elif bot.platform == "telegram" and bot.bot_token_enc:
+            from aiogram import Bot
+
+            shared_session = request.app.state.session
+            telegram = Bot(token=crypto.decrypt(bot.bot_token_enc), session=shared_session)
+
+            async def detach():
+                active = await telegram.get_webhook_info()
+                target = f"{TG_WEBHOOK_URL.rstrip('/')}/webhook/bots/{bot.id}"
+                if active.url == target and not await telegram.delete_webhook():
+                    raise RuntimeError("Messenger did not confirm removal")
+
+            try:
+                await asyncio.wait_for(detach(), timeout=6)
+            finally:
+                if shared_session is None:
+                    await telegram.session.close()
+    except Exception as exc:
+        logger.warning("Не удалось отключить вебхук удаляемого бота %s: %s", bot.id, type(exc).__name__)
+        raise HTTPException(502, "Не удалось отключить вебхук этого бота. Бот не удалён.") from exc
+
+
+async def _delete_scoped_bot(
+    bot_id: int, owner_id: int, request: Request, actor_telegram_id: int | None,
+) -> dict:
+    async def detach(bot, connection):
+        await _detach_botflow_webhook_for_removal(bot, connection, request)
+
+    try:
+        offer_slug = await delete_unencumbered_bot(
+            owner_id=owner_id, bot_id=bot_id, actor_telegram_id=actor_telegram_id, detach_webhook=detach,
+        )
+    except AdminBotLifecycleError as exc:
+        raise HTTPException(exc.status_code, str(exc)) from exc
+    event_bus.invalidate_bot_owner_cache(bot_id)
+    if offer_slug:
+        from services.offer_document import cache_drop
+        cache_drop(offer_slug)
+    return {"status": "ok", "botId": bot_id, "message": "Бот удалён из BotFlow."}
+
+
+@api_router.post("/api/admin/users/{user_id}/bots/{bot_id}/delete")
+async def admin_delete_owner_bot_endpoint(
+    user_id: int, bot_id: int, request: Request, body: AdminBotDeleteRequest,
+):
+    admin = await get_current_admin(request)
+    if body.confirm_bot_id != bot_id:
+        raise HTTPException(409, "Не совпал номер подтверждения. Откройте карточку нужного бота.")
+    return await _delete_scoped_bot(bot_id, user_id, request, admin.telegram_id)
 
 
 @api_router.get("/api/admin/bots")
@@ -1709,18 +1790,24 @@ async def list_bots(request: Request):
 @api_router.post("/api/bots")
 async def create_bot(request: Request, body: BotCreateApiRequest):
     current_user = await get_current_user(request)
+    if body.owner_user_id is not None:
+        # Legacy admin clients keep working, without silently creating for the caller.
+        admin = await get_current_admin(request)
+        # Cached Telegram-only Mini Apps omit platform and send paymentCreds={}.
+        # Only the legacy route accepts these defaults; never accept credentials.
+        if body.token or body.payment_provider or body.payment_creds or body.offer_url or body.offer_installments:
+            raise HTTPException(422, "Сначала создайте черновик. Затем настройте интеграции в карточке бота.")
+        try:
+            bot, _ = await create_admin_owner_bot(
+                owner_id=body.owner_user_id, display_name=body.display_name, platform=body.platform,
+                actor_telegram_id=admin.telegram_id,
+            )
+        except AdminBotLifecycleError as exc:
+            raise HTTPException(exc.status_code, str(exc)) from exc
+        return BotApiResponse.from_orm_bot(bot, TG_WEBHOOK_URL, WEBHOOK_URL).model_dump(by_alias=True)
     if body.platform != "telegram" and body.token:
         raise HTTPException(409, "Токен MAX подключается в разделе «Интеграции» после создания бота.")
-    user = await create_user_if_not_exists(telegram_id=current_user.telegram_id)
-    is_admin = current_user.telegram_id in ADMIN_TELEGRAM_IDS
-    target_owner = user
-    if getattr(body, "owner_user_id", None) and is_admin:
-        owner_candidate = await get_user_by_id(body.owner_user_id)
-        if not owner_candidate:
-            raise HTTPException(
-                status_code=404, detail="Указанный пользователь не найден."
-            )
-        target_owner = owner_candidate
+    target_owner = await create_user_if_not_exists(telegram_id=current_user.telegram_id)
 
     user_bots = await get_user_bots(owner_id=target_owner.id)
     if not body.display_name or not body.display_name.strip():
@@ -1966,22 +2053,10 @@ async def update_bot(bot_id: int, request: Request, body: BotUpdateApiRequest):
 @api_router.delete("/api/bots/{bot_id}")
 async def delete_bot(bot_id: int, request: Request):
     bot = await get_owned_bot(bot_id, request)
-    try:
-        if getattr(bot, "platform", None) == "max":
-            from services.max_access import max_client
-            api = await max_client(bot.id)
-            await api.delete_webhook(f"{WEBHOOK_URL.rstrip('/')}/webhook/max/{bot.id}")
-        else:
-            token = crypto.decrypt(bot.bot_token_enc)
-            from aiogram import Bot
-
-            temp_bot = Bot(token=token, session=request.app.state.session)
-            await temp_bot.delete_webhook()
-    except Exception as e:
-        logger.warning(f"Ошибка удаления вебхука при удалении бота {bot_id}: {e}")
-
-    await delete_bot_config(bot_id)
-    return {"status": "ok", "message": "Бот удален"}
+    account = getattr(request.state, "db_user", None)
+    if account is None or account.id != bot.owner_id:
+        raise HTTPException(403, "Для удаления бота другого владельца откройте его профиль в админке.")
+    return await _delete_scoped_bot(bot_id, account.id, request, actor_telegram_id=None)
 
 
 @api_router.post("/api/bots/{bot_id}/toggle")
