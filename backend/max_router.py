@@ -2,14 +2,15 @@
 
 from hmac import compare_digest
 from secrets import token_urlsafe
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 
 import httpx
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, SecretStr
 
-from api_router import get_owned_bot
+from api_router import get_owned_bot, get_scoped_admin_bot
 from config import WEBHOOK_URL
+from database.models import BotConfig
 from database.requests.bot_rq import get_bot_by_id
 from database.requests.connected_chat_rq import delete_connected_chat, upsert_connected_chat
 from database.requests.max_bot_rq import (
@@ -36,7 +37,15 @@ class MaxConnectionResponse(BaseModel):
     maxBotId: str | None
 
 
-async def get_owned_max_bot(bot_id: int, request: Request):
+class MaxConnectionResult(MaxConnectionResponse):
+    username: str | None
+    botUrl: str | None
+
+
+MAX_WORKSPACE_UNAVAILABLE = "Этот бот недоступен. Откройте его из списка «Мои боты»."
+
+
+async def get_owned_max_bot(bot_id: int, request: Request) -> BotConfig:
     bot = await get_owned_bot(bot_id, request)
     if bot.owner_id != request.state.db_user.id:
         raise HTTPException(status_code=404, detail="Бот не найден")
@@ -53,9 +62,30 @@ async def get_max_connection(bot_id: int, request: Request):
     )
 
 
-@max_router.post("/api/bots/{bot_id}/max", response_model=MaxConnectionResponse)
+@max_router.post("/api/bots/{bot_id}/max", response_model=MaxConnectionResult)
 async def connect_max(bot_id: int, request: Request, body: MaxConnectionRequest):
-    bot = await get_owned_max_bot(bot_id, request)
+    try:
+        bot = await get_owned_max_bot(bot_id, request)
+    except HTTPException as exc:
+        if exc.status_code == 404:
+            raise HTTPException(404, MAX_WORKSPACE_UNAVAILABLE) from None
+        raise
+    return await _connect_max(bot, body)
+
+
+@max_router.post(
+    "/api/admin/users/{user_id}/bots/{bot_id}/integrations/max",
+    response_model=MaxConnectionResult,
+)
+async def admin_connect_max(user_id: int, bot_id: int, request: Request, body: MaxConnectionRequest):
+    admin, bot = await get_scoped_admin_bot(user_id, bot_id, request)
+    return await _connect_max(bot, body, admin_actor_telegram_id=admin.telegram_id)
+
+
+async def _connect_max(
+    bot: BotConfig, body: MaxConnectionRequest, *, admin_actor_telegram_id: int | None = None,
+) -> MaxConnectionResult:
+    bot_id = bot.id
     if bot.platform != "max":
         raise HTTPException(409, "Для MAX создайте отдельного бота. Мессенджер изменить нельзя.")
     if bot.tg_bot_id is not None or bot.bot_token_enc:
@@ -74,9 +104,17 @@ async def connect_max(bot_id: int, request: Request, body: MaxConnectionRequest)
     try:
         identity = await api.get_me()
     except MaxAPIError as exc:
-        if exc.status_code in {400, 401, 403}:
-            raise HTTPException(status_code=400, detail="Проверьте токен бота MAX.") from None
-        raise HTTPException(status_code=502, detail="MAX не подтвердил данные бота.") from None
+        errors = {
+            400: (400, "MAX отклонил запрос. Скопируйте токен из настроек нужного бота MAX."),
+            401: (400, "Токен MAX недействителен. Скопируйте действующий токен из настроек бота."),
+            403: (400, "MAX не разрешил проверить бота. Проверьте его статус в кабинете MAX."),
+            404: (502, "MAX не нашёл бота по этому токену. Проверьте бота в кабинете MAX и скопируйте токен заново."),
+            429: (502, "MAX временно ограничил запросы. Повторите подключение чуть позже."),
+        }
+        status, message = errors.get(
+            exc.status_code, (502, "MAX не подтвердил данные бота. Повторите подключение позже."),
+        )
+        raise HTTPException(status, message) from None
     except httpx.HTTPError:
         raise HTTPException(status_code=502, detail="Не удалось связаться с MAX.") from None
 
@@ -84,8 +122,8 @@ async def connect_max(bot_id: int, request: Request, body: MaxConnectionRequest)
     if type(max_bot_id) is not int or not 0 < max_bot_id < 2**63 or identity.get("is_bot") is not True:
         raise HTTPException(status_code=502, detail="MAX вернул неполные данные бота.")
     username = identity.get("username")
-    if not isinstance(username, str):
-        username = None
+    username = username.strip().lstrip("@")[:255] if isinstance(username, str) else None
+    username = username or None
 
     webhook_url = f"{WEBHOOK_URL.rstrip('/')}/webhook/max/{bot_id}"
 
@@ -101,15 +139,21 @@ async def connect_max(bot_id: int, request: Request, body: MaxConnectionRequest)
             webhook_secret=token_urlsafe(32),
             username=username,
             subscribe=subscribe,
+            admin_actor_telegram_id=admin_actor_telegram_id,
         )
     except MaxBotConnectionConflict:
         raise HTTPException(status_code=409, detail="У бота или токена MAX уже есть подключение.") from None
     except (MaxAPIError, httpx.HTTPError):
-        raise HTTPException(status_code=502, detail="Не удалось зарегистрировать вебхук в MAX.") from None
+        raise HTTPException(
+            502, "MAX распознал бота, но не принял вебхук. Новый токен не сохранён. Повторите позже.",
+        ) from None
 
     if connection is None:
-        raise HTTPException(status_code=404, detail="Бот не найден")
-    return MaxConnectionResponse(connected=True, maxBotId=str(connection.max_bot_id))
+        raise HTTPException(404, MAX_WORKSPACE_UNAVAILABLE)
+    return MaxConnectionResult(
+        connected=True, maxBotId=str(connection.max_bot_id), username=username,
+        botUrl=f"https://max.ru/{quote(username, safe='')}" if username else None,
+    )
 
 
 @max_router.post("/webhook/max/{bot_id}")

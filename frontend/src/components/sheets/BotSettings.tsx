@@ -58,6 +58,7 @@ export const BotSettings = ({ appState, onClose, onSave }: BotSettingsProps) => 
   const [contentRef, contentHeight] = useHeight();
   
   const activeBot = appState.activeBot;
+  const isForeignBot = isAdmin && Boolean(activeBot) && !appState.bots.some((bot) => bot.id === activeBot?.id);
   
   const [activeTabLocal, setActiveTabLocal] = useState<'bot' | 'docs' | 'payments'>('bot');
 
@@ -137,7 +138,7 @@ export const BotSettings = ({ appState, onClose, onSave }: BotSettingsProps) => 
       Object.entries(keys).filter(([key, value]) => changedCredentialFields.has(key) && value.trim())
     );
     // Касса необязательна: валидируем ключи только если юзер реально начал вводить.
-    const isTouchingPayments = paymentCredsChanged || providerChanged;
+    const isTouchingPayments = !isForeignBot && (paymentCredsChanged || providerChanged);
     if (isTouchingPayments) {
       const requiredCredentialKeys = PAYMENT_PROVIDERS[provider].map((field) => field.key);
       if (requiredCredentialKeys.some((key) => !changedCredentials[key])) {
@@ -155,10 +156,10 @@ export const BotSettings = ({ appState, onClose, onSave }: BotSettingsProps) => 
       const { apiService } = await import('../../services/api');
       const updated = await apiService.updateBot(activeBot.id, {
         displayName: name,
-        token: tokenChanged && token ? token : undefined,
+        token: !isForeignBot && tokenChanged && token ? token : undefined,
         offerUrl,
         paymentProvider: isTouchingPayments ? provider : undefined,
-        paymentCreds: paymentCredsChanged && Object.keys(changedCredentials).length ? changedCredentials : undefined,
+        paymentCreds: isTouchingPayments && Object.keys(changedCredentials).length ? changedCredentials : undefined,
       });
       const didTokenChange = updated.token_changed === true;
       const blocksForSave = didTokenChange
@@ -282,13 +283,13 @@ export const BotSettings = ({ appState, onClose, onSave }: BotSettingsProps) => 
                 <FileText size={15} />
                 Документы
               </button>
-              <button 
+              {!isForeignBot && <button
                 onClick={() => setActiveTabLocal('payments')}
                 className={`flex items-center gap-2 px-3 py-2 text-[13px] font-medium border-b-2 transition-colors ${activeTabLocal === 'payments' ? 'border-[var(--color-foreground)] text-[var(--color-foreground)]' : 'border-transparent text-[var(--color-foreground-secondary)] hover:text-[var(--color-foreground)]'}`}
               >
                 <CreditCard size={15} />
                 Оплата
-              </button>
+              </button>}
             </div>
           </div>
 
@@ -328,7 +329,12 @@ export const BotSettings = ({ appState, onClose, onSave }: BotSettingsProps) => 
                     </p>
                   </div>
 
-                  {activeBot?.platform !== 'max' && <div className="space-y-2">
+                  {isForeignBot && (
+                    <p className="text-[13px] text-[var(--color-foreground-secondary)]">
+                      Токен и касса клиента меняются через «Платёжка и токен» в карточке владельца в админке.
+                    </p>
+                  )}
+                  {!isForeignBot && activeBot?.platform !== 'max' && <div className="space-y-2">
                     <label htmlFor={`${formId}-token`} className="text-label" style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
                       <Key size={14} className="text-[var(--color-foreground-tertiary)]" />
                       Токен Telegram
@@ -399,7 +405,7 @@ export const BotSettings = ({ appState, onClose, onSave }: BotSettingsProps) => 
                 </div>
               )}
 
-              {activeTabLocal === 'payments' && (
+              {!isForeignBot && activeTabLocal === 'payments' && (
                   <div className="space-y-6">
                   {activeBot?.hasPaymentCredentials && !paymentCredsChanged && (
                     <div className="flex items-center gap-2 bg-[var(--color-surface-2)] border border-[var(--color-border)] px-3 py-2.5 rounded-lg">

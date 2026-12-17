@@ -29,6 +29,8 @@ interface AppContextType {
   handlePurchaseSuccess: (plan: 'basic' | 'pro') => void;
   adminOrigin: boolean;
   setAdminOrigin: React.Dispatch<React.SetStateAction<boolean>>;
+  adminIntegrationTarget: AdminIntegrationTarget | null;
+  setAdminIntegrationTarget: React.Dispatch<React.SetStateAction<AdminIntegrationTarget | null>>;
   isAdmin: boolean;
   authError: string | null;
   funnelLoadState: FunnelLoadState;
@@ -40,6 +42,8 @@ interface AppContextType {
   replaceFunnelWorkspace: (nodes: FunnelNode[]) => number;
   markFunnelSaved: (revision: number) => boolean;
 }
+
+export type AdminIntegrationTarget = { ownerId: number; botId: string };
 
 export type FunnelLoadState = {
   botId: string | null;
@@ -127,11 +131,14 @@ export function AppStateProvider({ children }: { children: ReactNode }) {
     return localStorage.getItem('bot_father_adminOrigin') === 'true';
   });
 
+  const [adminIntegrationTarget, setAdminIntegrationTarget] = useState<AdminIntegrationTarget | null>(null);
+
   useEffect(() => {
     if (adminOrigin) {
       localStorage.setItem('bot_father_adminOrigin', 'true');
     } else {
       localStorage.removeItem('bot_father_adminOrigin');
+      setAdminIntegrationTarget(null);
     }
   }, [adminOrigin]);
 
@@ -489,6 +496,8 @@ export function AppStateProvider({ children }: { children: ReactNode }) {
         handlePurchaseSuccess,
         adminOrigin,
         setAdminOrigin,
+        adminIntegrationTarget,
+        setAdminIntegrationTarget,
         isAdmin,
         authError,
         funnelLoadState,

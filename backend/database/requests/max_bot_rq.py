@@ -4,7 +4,7 @@ from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import load_only
 
-from database.models import BotConfig, MaxBotConnection, async_session
+from database.models import AdminAuditLog, BotConfig, MaxBotConnection, async_session
 from services.security import crypto
 
 
@@ -33,6 +33,7 @@ async def save_max_bot_connection(
     webhook_secret: str,
     username: str | None = None,
     subscribe: Callable[[str], Awaitable[None]] | None = None,
+    admin_actor_telegram_id: int | None = None,
 ) -> MaxBotConnection | None:
     """Attach or rotate credentials for a verified MAX bot owned by this account."""
     if not token or not webhook_secret:
@@ -82,9 +83,15 @@ async def save_max_bot_connection(
                 webhook_secret = crypto.decrypt(connection.webhook_secret_enc)
                 connection.token_enc = token_enc
 
-            bot.username = (username or f"max_{max_bot_id}")[:255]
+            bot.username = username[:255] if username else None
             bot.media_sync_done = True
             await session.flush()
             if subscribe is not None:
                 await subscribe(webhook_secret)
+            if admin_actor_telegram_id is not None:
+                session.add(AdminAuditLog(
+                    actor_telegram_id=admin_actor_telegram_id,
+                    action="bot_max_connection_changed", target_type="bot", target_id=str(bot_id),
+                    details={"owner_id": owner_id, "platform": "max"},
+                ))
             return connection

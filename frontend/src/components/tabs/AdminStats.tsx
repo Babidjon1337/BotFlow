@@ -128,7 +128,7 @@ function auditSummary(entry: AdminAuditEntry): string | null {
 }
 
 export function AdminStats() {
-  const { setToastMessage, setToastType, setActiveTab, selectBot, setSheet, setAdminOrigin } = useAppState();
+  const { setToastMessage, setToastType, setActiveTab, selectBot, setSheet, setAdminOrigin, setAdminIntegrationTarget } = useAppState();
   const { showAlert, showConfirm } = useAlert();
   const [section, setSectionState] = useState<AdminSection>(() => {
     const saved = sessionStorage.getItem("botflow_admin_section");
@@ -178,6 +178,7 @@ export function AdminStats() {
   const [createBotOwner, setCreateBotOwner] = useState<AdminUser | null>(null);
   const profileRequest = useRef(0);
   const deletingBots = useRef(new Set<number>());
+  const openingIntegrations = useRef(false);
 
   const handleEditFunnel = useCallback(
     async (bot: AdminBot) => {
@@ -202,23 +203,29 @@ export function AdminStats() {
 
   const handleOpenBotIntegrations = useCallback(
     async (bot: AdminBot) => {
+      if (openingIntegrations.current) return;
+      openingIntegrations.current = true;
       try {
-        setAdminOrigin(true);
-        const result = await selectBot(String(bot.id), true);
-        if (result.status === "error") {
+        const botId = String(bot.id);
+        const result = await selectBot(botId, true);
+        if (result.status !== "selected") {
           setToastType("error");
-          setToastMessage(result.message || "Не удалось открыть интеграции бота.");
+          setToastMessage(result.status === "error" ? result.message : "Дождитесь загрузки бота и откройте интеграции ещё раз.");
           return;
         }
+        setAdminIntegrationTarget({ ownerId: bot.owner_id, botId });
+        setAdminOrigin(true);
         setActiveTab("integrations");
         setToastType("success");
         setToastMessage(`Открыты интеграции и касса бота «${bot.display_name}».`);
       } catch {
         setToastType("error");
         setToastMessage("Не удалось открыть интеграции бота.");
+      } finally {
+        openingIntegrations.current = false;
       }
     },
-    [selectBot, setActiveTab, setAdminOrigin, setToastMessage, setToastType]
+    [selectBot, setActiveTab, setAdminOrigin, setAdminIntegrationTarget, setToastMessage, setToastType]
   );
 
   const handleOpenBotWorkspace = useCallback(

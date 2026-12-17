@@ -7,11 +7,12 @@ from datetime import datetime, timedelta, timezone
 import uuid
 from uuid import UUID
 from html import escape
+from typing import Literal
 
 
 from fastapi import APIRouter, File, HTTPException, Query, Request, UploadFile
 from fastapi.responses import FileResponse, Response, StreamingResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict, SecretStr, model_validator
 import httpx
 from loggers import logger
 from config import (
@@ -25,7 +26,11 @@ from config import (
 from services.security import crypto
 from services.telegram_auth import TelegramAuthError, TelegramUser, validate_init_data
 from services.event_bus import event_bus
+from database.models import AdminAuditLog, BotConfig
 from database.requests.bot_rq import (
+    AdminTelegramConnectionConflict,
+    BotCashierHistoryConflict,
+    bot_has_cashier_history,
     get_bot_by_id,
     get_bot_by_tg_id,
     create_user_if_not_exists,
@@ -43,6 +48,7 @@ from database.requests.bot_rq import (
     apply_available_free_slot_to_bot,
     update_bot_funnel,
     set_media_sync_done,
+    save_admin_telegram_connection,
 )
 from database.requests.max_bot_rq import get_max_bot_connection
 from database.requests.user_rq import (
@@ -689,6 +695,17 @@ async def get_owned_bot(bot_id: int, request: Request):
     if bot.owner_id != user.id and current_user.telegram_id not in ADMIN_TELEGRAM_IDS:
         raise HTTPException(status_code=404, detail="Бот не найден")
     return bot
+
+
+async def get_scoped_admin_bot(user_id: int, bot_id: int, request: Request) -> tuple[TelegramUser, BotConfig]:
+    """Authorize a platform administrator operating on one explicitly selected owner's bot."""
+    admin = await get_current_admin(request)
+    bot = await get_bot_by_id(bot_id)
+    if bot is None or bot.owner_id != user_id:
+        raise HTTPException(404, "Бот не найден у этого владельца.")
+    if bot.status == "archived":
+        raise HTTPException(409, "Бот находится в архиве. Его интеграции не меняются.")
+    return admin, bot
 
 
 def _fill_bot_card_stats(response: BotApiResponse, stats: BotCardPaymentStats) -> None:
@@ -1932,7 +1949,123 @@ async def get_bot(bot_id: int, request: Request):
 async def update_bot(bot_id: int, request: Request, body: BotUpdateApiRequest):
     bot = await get_owned_bot(bot_id, request)
     current_user = await get_current_user(request)
+    if bot.owner_id != request.state.db_user.id and (
+        body.token is not None or body.payment_provider is not None or body.payment_creds is not None
+    ):
+        raise HTTPException(403, "Откройте «Платёжка и токен» в карточке владельца в админке.")
+    return await _apply_bot_update(bot, current_user, request, body)
 
+
+ADMIN_CASHIER_HISTORY_MESSAGE = (
+    "У бота есть счета, оплаты или подписки. Реквизиты не изменены: сначала согласуйте перенос кассы."
+)
+
+
+class AdminBotIntegrationRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    token: SecretStr | None = None
+    paymentProvider: Literal["yookassa", "robokassa", "prodamus"] | None = None
+    paymentCreds: dict[str, SecretStr] | None = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def validate_credential_input(cls, data):
+        # The global validation handler formats field paths. Never put untrusted
+        # credential dictionary keys (which might be pasted secrets) in those paths.
+        if isinstance(data, dict):
+            if data.keys() - {"token", "paymentProvider", "paymentCreds"}:
+                raise ValueError("Недопустимые поля интеграции.")
+            credentials = data.get("paymentCreds")
+            if isinstance(credentials, dict) and any(not isinstance(value, str) for value in credentials.values()):
+                raise ValueError("Реквизиты кассы должны быть строками.")
+        return data
+
+
+@api_router.patch("/api/admin/users/{user_id}/bots/{bot_id}/integrations")
+async def update_admin_bot_integrations(
+    user_id: int, bot_id: int, request: Request, body: AdminBotIntegrationRequest,
+):
+    admin, bot = await get_scoped_admin_bot(user_id, bot_id, request)
+    if body.token is not None and body.paymentProvider is None and body.paymentCreds is None:
+        return await _connect_admin_telegram(bot, admin, request, body.token)
+    if body.token is not None or not body.paymentProvider or not body.paymentCreds:
+        raise HTTPException(422, "Сохраняйте отдельно: токен Telegram или реквизиты кассы.")
+    if await bot_has_cashier_history(bot_id):
+        raise HTTPException(409, ADMIN_CASHIER_HISTORY_MESSAGE)
+    update = BotUpdateApiRequest(
+        paymentProvider=body.paymentProvider,
+        paymentCreds={key: secret.get_secret_value() for key, secret in body.paymentCreds.items()},
+    )
+    audit = AdminAuditLog(
+        actor_telegram_id=admin.telegram_id, action="bot_cashier_connection_changed", target_type="bot",
+        target_id=str(bot_id), details={"owner_id": user_id, "provider": body.paymentProvider},
+    )
+    return await _apply_bot_update(bot, admin, request, update, admin_audit=audit)
+
+
+async def _connect_admin_telegram(
+    bot: BotConfig, admin: TelegramUser, request: Request, secret: SecretStr,
+):
+    if bot.platform != "telegram":
+        raise HTTPException(409, "В этом боте выбран MAX. Введите токен MAX в разделе «Интеграции».")
+    token = secret.get_secret_value().strip()
+    if not token:
+        raise HTTPException(422, "Вставьте токен Telegram от @BotFather.")
+    from aiogram import Bot
+    from aiogram.exceptions import TelegramNetworkError
+
+    shared_session = getattr(request.app.state, "session", None)
+    temp_bot = None
+    try:
+        try:
+            temp_bot = Bot(token=token, session=shared_session)
+            me = await temp_bot.get_me(request_timeout=8)
+        except (TelegramNetworkError, TimeoutError):
+            raise HTTPException(502, "Не удалось связаться с Telegram. Токен не сохранён.") from None
+        except Exception:
+            raise HTTPException(400, "Проверьте токен Telegram от @BotFather.") from None
+
+        async def set_webhook() -> None:
+            try:
+                accepted = await temp_bot.set_webhook(
+                    url=f"{TG_WEBHOOK_URL.rstrip('/')}/webhook/bots/{bot.id}",
+                    secret_token=SECRET_KEY,
+                    drop_pending_updates=False,
+                    allowed_updates=CLIENT_BOT_ALLOWED_UPDATES,
+                    request_timeout=8,
+                )
+            except Exception:
+                raise HTTPException(502, "Не удалось подключить вебхук Telegram. Токен не сохранён.") from None
+            if not accepted:
+                raise HTTPException(502, "Telegram не принял вебхук. Токен не сохранён.")
+
+        audit = AdminAuditLog(
+            actor_telegram_id=admin.telegram_id, action="bot_telegram_connection_changed", target_type="bot",
+            target_id=str(bot.id), details={"owner_id": bot.owner_id, "platform": "telegram"},
+        )
+        try:
+            updated = await save_admin_telegram_connection(
+                bot_id=bot.id, owner_id=bot.owner_id, tg_bot_id=me.id, username=me.username,
+                token_enc=crypto.encrypt(token), admin_audit=audit, set_webhook=set_webhook,
+            )
+        except AdminTelegramConnectionConflict as exc:
+            raise HTTPException(409, str(exc)) from None
+        if updated is None:
+            raise HTTPException(404, "Бот больше недоступен у этого владельца.")
+        response = BotApiResponse.from_orm_bot(updated, TG_WEBHOOK_URL, WEBHOOK_URL)
+        return response.model_dump(
+            by_alias=True, exclude={"token_preview", "payment_credentials_preview"},
+        )
+    finally:
+        if temp_bot is not None and shared_session is None:
+            await temp_bot.session.close()
+
+
+async def _apply_bot_update(
+    bot: BotConfig, current_user: TelegramUser, request: Request, body: BotUpdateApiRequest,
+    *, admin_audit: AdminAuditLog | None = None,
+):
+    bot_id = bot.id
     _check_platform(bot, body)
     if body.token and getattr(bot, "platform", "telegram") != "telegram":
         raise HTTPException(409, "Для Telegram создайте отдельного бота. Мессенджер изменить нельзя.")
@@ -2050,11 +2183,21 @@ async def update_bot(bot_id: int, request: Request, body: BotUpdateApiRequest):
 
     from database.requests.bot_rq import BotPlatformConflict
     try:
-        updated_bot = await update_bot_config(bot_id, **update_data)
+        if admin_audit is None:
+            updated_bot = await update_bot_config(bot_id, **update_data)
+        else:
+            updated_bot = await update_bot_config(
+                bot_id, expected_owner_id=bot.owner_id, admin_audit=admin_audit, **update_data,
+            )
+    except BotCashierHistoryConflict:
+        raise HTTPException(409, ADMIN_CASHIER_HISTORY_MESSAGE) from None
     except BotPlatformConflict as exc:
         raise HTTPException(409, "Бот уже подключён к другой платформе.") from exc
+    if admin_audit is not None and updated_bot is None:
+        raise HTTPException(404, "Бот больше недоступен у этого владельца.")
     resp = BotApiResponse.from_orm_bot(updated_bot or bot, TG_WEBHOOK_URL, WEBHOOK_URL)
-    res_dict = resp.model_dump(by_alias=True)
+    excluded = {"token_preview", "payment_credentials_preview"} if admin_audit is not None else set()
+    res_dict = resp.model_dump(by_alias=True, exclude=excluded)
     res_dict["token_changed"] = token_changed
     return res_dict
 

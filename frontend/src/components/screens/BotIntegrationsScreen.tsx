@@ -64,7 +64,11 @@ interface BotIntegrationsScreenProps {
  * 4. Оферта.
  */
 export function BotIntegrationsScreen({ bot }: BotIntegrationsScreenProps) {
-  const { setAppState, setToastMessage, setToastType, isAdmin } = useAppState();
+  const { appState, setAppState, setToastMessage, setToastType, isAdmin, adminOrigin, adminIntegrationTarget } = useAppState();
+  const adminScope = isAdmin && adminOrigin && adminIntegrationTarget?.botId === bot.id
+    ? adminIntegrationTarget
+    : null;
+  const canEditCredentials = !isAdmin || Boolean(adminScope || appState.bots.some((owned) => owned.id === bot.id));
   const [isSyncing, setIsSyncing] = useState(false);
   const platform: BotPlatform = bot.platform ?? 'telegram';
   const isMax = platform === 'max';
@@ -201,20 +205,35 @@ export function BotIntegrationsScreen({ bot }: BotIntegrationsScreenProps) {
   };
 
   const saveToken = async () => {
-    if (tokenPlatform !== platform || !token.trim() || isSavingToken) return;
+    if (!canEditCredentials || tokenPlatform !== platform || !token.trim() || isSavingToken) return;
     setIsSavingToken(true);
     setTokenError(null);
     try {
       const { apiService: api } = await import('../../services/api');
-      let updatedApiBot;
+      const cleanToken = token.trim();
       if (tokenPlatform === 'max') {
-        const connection = await api.connectMax(bot.id, token.trim());
+        const connection = adminScope
+          ? await api.adminConnectMax(adminScope.ownerId, bot.id, cleanToken)
+          : await api.connectMax(bot.id, cleanToken);
         if (!connection.connected) throw new Error('Не удалось подключить MAX.');
-        updatedApiBot = await api.getBot(bot.id);
+        const connect = (current: BotConfig): BotConfig => current.id !== bot.id ? current : {
+          ...current,
+          username: connection.username === undefined ? current.username : connection.username || '@unknown',
+          botUrl: connection.botUrl === undefined ? current.botUrl : connection.botUrl ?? undefined,
+          mediaSyncDone: true,
+        };
+        // The successful mutation already confirms storage and webhook setup; a later GET is not part of saving.
+        setAppState((prev) => ({
+          ...prev,
+          bots: prev.bots.map(connect),
+          activeBot: prev.activeBot ? connect(prev.activeBot) : prev.activeBot,
+        }));
       } else {
-        updatedApiBot = await api.updateBot(bot.id, { token: token.trim() });
+        const updatedApiBot = adminScope
+          ? await api.adminUpdateBotCredentials(adminScope.ownerId, bot.id, { token: cleanToken })
+          : await api.updateBot(bot.id, { token: cleanToken });
+        applyIntegrationBot(updatedApiBot);
       }
-      applyIntegrationBot(updatedApiBot);
       setTokenPlatform(null);
       setToken('');
       setToastType('success');
@@ -362,12 +381,15 @@ export function BotIntegrationsScreen({ bot }: BotIntegrationsScreenProps) {
   };
 
   const saveCashier = async () => {
-    if (!activeProvider || !allFilled || isSavingCashier) return;
+    if (!canEditCredentials || !activeProvider || !allFilled || isSavingCashier) return;
     setIsSavingCashier(true);
     setCashierError(null);
     try {
       const { apiService: api } = await import('../../services/api');
-      const updatedApiBot = await api.updateBot(bot.id, { paymentProvider: activeProvider.id, paymentCreds: keys });
+      const data = { paymentProvider: activeProvider.id, paymentCreds: keys };
+      const updatedApiBot = adminScope
+        ? await api.adminUpdateBotCredentials(adminScope.ownerId, bot.id, data)
+        : await api.updateBot(bot.id, data);
       applyIntegrationBot(updatedApiBot);
       setCashierSaved(true);
       setSelectedProvider(null);
@@ -416,11 +438,15 @@ export function BotIntegrationsScreen({ bot }: BotIntegrationsScreenProps) {
           />
         </div>
         <p className="mt-3 text-meta text-fg-secondary">Мессенджер выбран при создании бота и не меняется.</p>
+        {adminScope && <p className="mt-2 text-meta text-fg-secondary">Вы настраиваете бота «{bot.name}» как администратор. Изменения попадут в журнал.</p>}
+        {!canEditCredentials && <p className="mt-2 text-meta text-fg-secondary">Чтобы изменить токен или кассу клиента, откройте «Платёжка и токен» в карточке владельца в админке.</p>}
         <div className="mt-3 flex flex-wrap items-center gap-2">
-          <Button type="button" onClick={openTokenForm} disabled={isSavingToken} aria-expanded={tokenPlatform === platform} className="min-h-11 w-full sm:w-auto">
-            <KeyRound className="size-4" aria-hidden="true" />
-            {hasToken ? 'Изменить токен' : `Подключить ${platformLabel}`}
-          </Button>
+          {canEditCredentials && (
+            <Button type="button" onClick={openTokenForm} disabled={isSavingToken} aria-expanded={tokenPlatform === platform} className="min-h-11 w-full sm:w-auto">
+              <KeyRound className="size-4" aria-hidden="true" />
+              {hasToken ? 'Изменить токен' : `Подключить ${platformLabel}`}
+            </Button>
+          )}
           {isMax && hasToken && bot.botUrl && (
             <a href={bot.botUrl} target="_blank" rel="noreferrer" className="inline-flex min-h-11 items-center rounded-lg px-2 text-sm font-medium text-primary hover:underline">
               Открыть бота
@@ -435,7 +461,7 @@ export function BotIntegrationsScreen({ bot }: BotIntegrationsScreenProps) {
         </div>
       </section>
 
-      {tokenPlatform === platform && (
+      {canEditCredentials && tokenPlatform === platform && (
         <div className="rounded-[16px] border border-border bg-card p-4 sm:p-5">
           <label htmlFor="bot-platform-token" className="block text-body-sm font-medium text-fg-primary">
             {tokenPlatform === 'max' ? 'Токен бота MAX' : hasTelegram ? 'Новый токен от @BotFather' : 'Токен от @BotFather'}
@@ -454,11 +480,13 @@ export function BotIntegrationsScreen({ bot }: BotIntegrationsScreenProps) {
           )}
           {hasTelegram && (
             <p className="mt-2 text-meta text-warning">
-              При смене токена медиа воронки сбросятся — их нужно будет загрузить заново.
+              {adminScope
+                ? 'Для смены токена используйте токен того же Telegram-бота. Сценарий и медиа сохранятся.'
+                : 'При смене токена медиа воронки сбросятся — их нужно будет загрузить заново.'}
             </p>
           )}
           {tokenError && (
-            <p className="mt-2 rounded-lg border border-danger/30 bg-danger-soft px-3 py-2 text-meta text-danger">
+            <p role="alert" className="mt-2 rounded-lg border border-danger/30 bg-danger-soft px-3 py-2 text-meta text-danger">
               {tokenError}
             </p>
           )}
@@ -561,6 +589,7 @@ export function BotIntegrationsScreen({ bot }: BotIntegrationsScreenProps) {
               <Button
                 variant="outline"
                 size="sm"
+                disabled={!canEditCredentials}
                 onClick={() => {
                   const current = PROVIDERS.find((p) => p.id === bot.paymentProvider)?.id ?? null;
                   setSelectedProvider(current);
@@ -618,6 +647,7 @@ export function BotIntegrationsScreen({ bot }: BotIntegrationsScreenProps) {
                 key={provider.id}
                 type="button"
                 aria-pressed={isSelected}
+                disabled={!canEditCredentials}
                 onClick={() => {
                   setSelectedProvider(isSelected ? null : provider.id);
                   setKeys({});
@@ -658,7 +688,7 @@ export function BotIntegrationsScreen({ bot }: BotIntegrationsScreenProps) {
           })}
         </div>
 
-        {activeProvider && (
+        {canEditCredentials && activeProvider && (
           <div className="rounded-[16px] border border-border bg-card p-4 sm:p-5">
             {hasCashier && bot.paymentProvider === activeProvider.id && (
               <p className="mb-3 rounded-lg border border-warning/30 bg-warning-soft px-3 py-2 text-meta text-warning">
@@ -673,7 +703,8 @@ export function BotIntegrationsScreen({ bot }: BotIntegrationsScreenProps) {
                   </label>
                   <input
                     id={`cashier-${field.key}`}
-                    type="text"
+                    type={['shop_id', 'merchant_login', 'domain'].includes(field.key) ? 'text' : 'password'}
+                    autoComplete="off"
                     value={keys[field.key] || ''}
                     onChange={(event) => {
                       setKeys((prev) => ({ ...prev, [field.key]: event.target.value }));
@@ -687,7 +718,7 @@ export function BotIntegrationsScreen({ bot }: BotIntegrationsScreenProps) {
                 </div>
               ))}
               {cashierError && (
-                <p className="rounded-lg border border-danger/30 bg-danger-soft px-3 py-2 text-body-sm text-danger">
+                <p role="alert" className="rounded-lg border border-danger/30 bg-danger-soft px-3 py-2 text-body-sm text-danger">
                   {cashierError}
                 </p>
               )}

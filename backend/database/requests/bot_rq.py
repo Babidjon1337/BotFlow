@@ -1,15 +1,40 @@
+from collections.abc import Awaitable, Callable
 from typing import Optional, Any
 from datetime import datetime, timezone, timedelta
 
-from sqlalchemy import or_, select, delete, update
+from sqlalchemy import exists, or_, select, delete, update
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import joinedload, selectinload
-from database.models import BotConfig, BotSubscription, SaasPayment, User, async_session
+from database.models import (
+    AdminAuditLog, BotConfig, BotSubscription, ClientPayment, SaasPayment, Subscription, User, async_session,
+)
 from services.bot_lifecycle import LEGACY_STATUS_BY_LIFECYCLE
 from config import ADMIN_TELEGRAM_IDS
 
 
 class BotPlatformConflict(Exception):
     """The messenger is fixed at creation, independent of the current credentials."""
+
+
+class AdminTelegramConnectionConflict(Exception):
+    """The target was connected to a different Telegram identity or is unavailable."""
+
+
+class BotCashierHistoryConflict(Exception):
+    """Replacing existing credentials risks previous charges, callbacks and refunds."""
+
+
+def _cashier_history_query(bot_id: int):
+    return select(or_(
+        exists().where(ClientPayment.bot_id == bot_id,
+                       or_(ClientPayment.amount > 0, ClientPayment.provider != "free")),
+        exists().where(Subscription.bot_id == bot_id),
+    ))
+
+
+async def bot_has_cashier_history(bot_id: int) -> bool:
+    async with async_session() as session:
+        return bool(await session.scalar(_cashier_history_query(bot_id)))
 
 
 async def get_bot_by_id(id: int) -> BotConfig | None:
@@ -359,12 +384,54 @@ async def create_bot_config(
         return bot
 
 
-async def update_bot_config(bot_id: int, **kwargs: Any) -> BotConfig | None:
-    """Обновляет поля конфигурации бота."""
+async def save_admin_telegram_connection(
+    *, bot_id: int, owner_id: int, tg_bot_id: int, username: str | None,
+    token_enc: bytes, admin_audit: AdminAuditLog, set_webhook: Callable[[], Awaitable[None]],
+) -> BotConfig | None:
+    """Connect safely, or rotate the same bot's token without touching live state."""
+    async with async_session() as session:
+        try:
+            async with session.begin():
+                bot = await session.get(BotConfig, bot_id, with_for_update=True)
+                if bot is None or bot.owner_id != owner_id:
+                    return None
+                if bot.platform != "telegram" or bot.status == "archived" or bot.lifecycle_status == "archived":
+                    raise AdminTelegramConnectionConflict("Этот бот больше недоступен для подключения Telegram.")
+                if bot.tg_bot_id is not None and bot.tg_bot_id != tg_bot_id:
+                    raise AdminTelegramConnectionConflict("Этот токен принадлежит другому Telegram-боту.")
+                if bot.tg_bot_id is None:
+                    if bot.status == "active" or bot.lifecycle_status == "published":
+                        raise AdminTelegramConnectionConflict("Сначала остановите бота, затем подключите Telegram.")
+                    bot.media_sync_done = False
+                bot.tg_bot_id = tg_bot_id
+                bot.username = username
+                bot.bot_token_enc = token_enc
+                session.add(admin_audit)
+                # Reserve the unique identity and materialize the response fields before the external call.
+                await session.flush()
+                await session.refresh(bot, attribute_names=["crm_users_count"])
+                await set_webhook()
+        except IntegrityError:
+            raise AdminTelegramConnectionConflict("Этот Telegram-бот уже добавлен в систему.") from None
+        return bot
+
+
+async def update_bot_config(
+    bot_id: int, *, expected_owner_id: int | None = None,
+    admin_audit: AdminAuditLog | None = None, **kwargs: Any,
+) -> BotConfig | None:
+    """Обновляет поля конфигурации бота; для админской интеграции сохраняет аудит вместе с изменением."""
     async with async_session() as session:
         bot = await session.get(BotConfig, bot_id, with_for_update=True)
-        if not bot:
+        if not bot or (expected_owner_id is not None and expected_owner_id != bot.owner_id):
             return None
+        if admin_audit is not None and bot.status == "archived":
+            return None
+        if (
+            admin_audit is not None and "payment_creds_enc" in kwargs
+            and await session.scalar(_cashier_history_query(bot.id))
+        ):
+            raise BotCashierHistoryConflict
         if kwargs.pop("platform", bot.platform) != bot.platform:
             raise BotPlatformConflict("Cannot change the messenger of an existing bot")
         if bot.platform != "telegram" and (
@@ -374,6 +441,8 @@ async def update_bot_config(bot_id: int, **kwargs: Any) -> BotConfig | None:
         for key, val in kwargs.items():
             if hasattr(bot, key):
                 setattr(bot, key, val)
+        if admin_audit is not None:
+            session.add(admin_audit)
         await session.commit()
         await session.refresh(bot)
         return bot

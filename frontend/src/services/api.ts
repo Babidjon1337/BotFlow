@@ -3,6 +3,17 @@ import type { ApiBot } from "./botMapper";
 
 export type SubscriptionStatus = "none" | "active" | "expired";
 
+export interface MaxConnectionResult {
+  connected: boolean;
+  maxBotId: string | null;
+  username?: string | null;
+  botUrl?: string | null;
+}
+
+type AdminCredentialUpdate =
+  | { token: string }
+  | { paymentProvider: "yookassa" | "robokassa" | "prodamus"; paymentCreds: Record<string, string> };
+
 export interface BillingState {
   cards?: { id: string; title: string; primary: boolean }[];
   payments?: { id: string; name: string; amount: number; status: string; renewal: boolean; date: string; url?: string | null; botId: number | null }[];
@@ -647,9 +658,23 @@ export const apiService = {
   },
 
   async connectMax(botId: string | number, token: string) {
-    return fetchApi<{ connected: boolean; maxBotId: string | null }>(`/api/bots/${botId}/max`, {
+    return fetchApi<MaxConnectionResult>(`/api/bots/${botId}/max`, {
       method: "POST",
       body: JSON.stringify({ token }),
+    });
+  },
+
+  async adminConnectMax(ownerId: number, botId: string, token: string) {
+    return fetchApi<MaxConnectionResult>(`/api/admin/users/${ownerId}/bots/${botId}/integrations/max`, {
+      method: "POST",
+      body: JSON.stringify({ token }),
+    });
+  },
+
+  async adminUpdateBotCredentials(ownerId: number, botId: string, data: AdminCredentialUpdate) {
+    return fetchApi<ApiBot>(`/api/admin/users/${ownerId}/bots/${botId}/integrations`, {
+      method: "PATCH",
+      body: JSON.stringify(data),
     });
   },
 
