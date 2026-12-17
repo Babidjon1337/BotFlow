@@ -61,7 +61,9 @@ from database.requests.broadcast_rq import (
     requeue_failed_recipients,
 )
 from database.requests.client_payment_rq import (
+    BotCardPaymentStats,
     ClientPaymentDeliveryRetryError,
+    empty_bot_card_revenue,
     get_chart_data,
     get_bot_overview_stats,
     get_bulk_client_payment_stats,
@@ -120,6 +122,7 @@ from schemas.api_schemas import (
     BotUpdateApiRequest,
     GatewayConnectionCreateRequest,
     BotApiResponse,
+    BotRevenueDayResponse,
     BillingCheckoutRequest,
     BillingCancelRequest,
     BillingAutoRenewRequest,
@@ -688,6 +691,16 @@ async def get_owned_bot(bot_id: int, request: Request):
     return bot
 
 
+def _fill_bot_card_stats(response: BotApiResponse, stats: BotCardPaymentStats) -> None:
+    response.sales = stats.sales
+    response.revenue = float(stats.revenue)
+    if stats.revenue_7d is not None:
+        response.revenue_7d = [
+            BotRevenueDayResponse(date=point.date, revenue_minor=point.revenue_minor)
+            for point in stats.revenue_7d
+        ]
+
+
 @api_router.post("/api/auth")
 async def auth_user(request: Request, body: dict = None):
     body = body or {}
@@ -728,9 +741,7 @@ async def auth_user(request: Request, body: dict = None):
     bots_resp = []
     for b in bots:
         resp = BotApiResponse.from_orm_bot(b, TG_WEBHOOK_URL, WEBHOOK_URL)
-        sales, revenue = payment_stats.get(b.id, (0, 0))
-        resp.sales = sales
-        resp.revenue = float(revenue)
+        _fill_bot_card_stats(resp, payment_stats[b.id])
         bots_resp.append(resp)
 
     return {
@@ -1769,9 +1780,7 @@ async def list_bots(request: Request):
     bots_resp = []
     for b in bots:
         resp = BotApiResponse.from_orm_bot(b, TG_WEBHOOK_URL, WEBHOOK_URL)
-        sales, revenue = payment_stats.get(b.id, (0, 0))
-        resp.sales = sales
-        resp.revenue = float(revenue)
+        _fill_bot_card_stats(resp, payment_stats[b.id])
         subscription = subscriptions.get(b.id)
         if subscription is not None:
             resp.subscription_status = subscription.status
@@ -3766,6 +3775,10 @@ async def reset_bot_leads(bot_id: int, request: Request):
         "deletedCount": archived_count,
         "archivedCount": archived_count,
         "archivedBroadcasts": archived_broadcasts,
+        "revenue7d": [
+            BotRevenueDayResponse(date=point.date, revenue_minor=point.revenue_minor).model_dump(by_alias=True)
+            for point in empty_bot_card_revenue()
+        ],
     }
 
 

@@ -1,4 +1,4 @@
-import type { BotConfig, BotPlatform } from "../types";
+import type { BotConfig, BotPlatform, BotRevenueDay } from "../types";
 
 export interface ApiBot {
   platform?: BotPlatform;
@@ -9,6 +9,7 @@ export interface ApiBot {
   usersCount?: number;
   sales?: number;
   revenue?: number;
+  revenue7d?: BotRevenueDay[] | null;
   isTokenLocked?: boolean;
   hasLifetimeLicense?: boolean;
   subscriptionStatus?: string | null;
@@ -31,6 +32,25 @@ export interface ApiBot {
   token_changed?: boolean;
 }
 
+const DAY_MS = 86_400_000;
+
+export function mapRevenueDays(raw: ApiBot["revenue7d"]): BotRevenueDay[] | null {
+  if (!Array.isArray(raw) || raw.length !== 7) return null;
+  let previousDate: number | undefined;
+  let total = 0;
+  for (const point of raw) {
+    if (!point || typeof point.date !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(point.date)) return null;
+    const day = Date.parse(point.date + "T00:00:00Z");
+    if (!Number.isFinite(day) || new Date(day).toISOString().slice(0, 10) !== point.date) return null;
+    if (previousDate !== undefined && day - previousDate !== DAY_MS) return null;
+    if (!Number.isSafeInteger(point.revenueMinor) || point.revenueMinor < 0) return null;
+    total += point.revenueMinor;
+    if (!Number.isSafeInteger(total)) return null;
+    previousDate = day;
+  }
+  return raw;
+}
+
 /** Converts the public API representation to the shape consumed by the UI. */
 export function mapApiBot(bot: ApiBot): BotConfig {
   return {
@@ -42,6 +62,7 @@ export function mapApiBot(bot: ApiBot): BotConfig {
     usersCount: bot.usersCount || 0,
     sales: bot.sales || 0,
     revenue: bot.revenue || 0,
+    revenue7d: mapRevenueDays(bot.revenue7d),
     isTokenLocked: bot.isTokenLocked === true,
     hasLifetimeLicense: bot.hasLifetimeLicense === true,
     subscriptionStatus: bot.subscriptionStatus ?? null,

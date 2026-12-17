@@ -214,12 +214,7 @@ export function BotIntegrationsScreen({ bot }: BotIntegrationsScreenProps) {
       } else {
         updatedApiBot = await api.updateBot(bot.id, { token: token.trim() });
       }
-      const mapped = mapApiBot(updatedApiBot);
-      setAppState((prev) => ({
-        ...prev,
-        bots: prev.bots.map((b) => (b.id === mapped.id ? mapped : b)),
-        activeBot: prev.activeBot?.id === mapped.id ? mapped : prev.activeBot,
-      }));
+      applyIntegrationBot(updatedApiBot);
       setTokenPlatform(null);
       setToken('');
       setToastType('success');
@@ -277,7 +272,7 @@ export function BotIntegrationsScreen({ bot }: BotIntegrationsScreenProps) {
     try {
       const { apiService: api } = await import('../../services/api');
       const updatedApiBot = await api.updateBot(bot.id, { offerUrl: value });
-      applyOfferBot(updatedApiBot);
+      applyIntegrationBot(updatedApiBot);
       setOfferSaved(true);
       setToastType('success');
       setToastMessage('Ссылка на оферту сохранена');
@@ -289,12 +284,19 @@ export function BotIntegrationsScreen({ bot }: BotIntegrationsScreenProps) {
     }
   };
 
-  const applyOfferBot = (updatedApiBot: Parameters<typeof mapApiBot>[0]) => {
+  const applyIntegrationBot = (updatedApiBot: Parameters<typeof mapApiBot>[0]) => {
     const mapped = mapApiBot(updatedApiBot);
+    const replace = (current: typeof bot) => current.id !== mapped.id ? current : {
+      ...mapped,
+      // Integration mutations return configuration, not the aggregate card metrics.
+      sales: current.sales,
+      revenue: current.revenue,
+      revenue7d: current.revenue7d,
+    };
     setAppState((prev) => ({
       ...prev,
-      bots: prev.bots.map((b) => (b.id === mapped.id ? mapped : b)),
-      activeBot: prev.activeBot?.id === mapped.id ? mapped : prev.activeBot,
+      bots: prev.bots.map(replace),
+      activeBot: prev.activeBot ? replace(prev.activeBot) : prev.activeBot,
     }));
   };
 
@@ -314,7 +316,7 @@ export function BotIntegrationsScreen({ bot }: BotIntegrationsScreenProps) {
     try {
       const { apiService: api } = await import('../../services/api');
       const updatedApiBot = await api.uploadOfferFile(bot.id, file);
-      applyOfferBot(updatedApiBot);
+      applyIntegrationBot(updatedApiBot);
       setOfferUrl('');
       setToastType('success');
       setToastMessage('Файл оферты загружен');
@@ -349,7 +351,7 @@ export function BotIntegrationsScreen({ bot }: BotIntegrationsScreenProps) {
     try {
       const { apiService: api } = await import('../../services/api');
       const updatedApiBot = await api.deleteOfferFile(bot.id);
-      applyOfferBot(updatedApiBot);
+      applyIntegrationBot(updatedApiBot);
       setToastType('success');
       setToastMessage('Оферта удалена');
     } catch (error) {
@@ -366,12 +368,7 @@ export function BotIntegrationsScreen({ bot }: BotIntegrationsScreenProps) {
     try {
       const { apiService: api } = await import('../../services/api');
       const updatedApiBot = await api.updateBot(bot.id, { paymentProvider: activeProvider.id, paymentCreds: keys });
-      const mapped = mapApiBot(updatedApiBot);
-      setAppState((prev) => ({
-        ...prev,
-        bots: prev.bots.map((b) => (b.id === mapped.id ? mapped : b)),
-        activeBot: prev.activeBot?.id === mapped.id ? mapped : prev.activeBot,
-      }));
+      applyIntegrationBot(updatedApiBot);
       setCashierSaved(true);
       setSelectedProvider(null);
       setKeys({});

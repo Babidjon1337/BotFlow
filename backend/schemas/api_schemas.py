@@ -3,7 +3,7 @@ from typing import Literal
 
 from pydantic import BaseModel, Field, ConfigDict
 from typing import Optional, List, Dict, Any
-from datetime import datetime
+from datetime import date, datetime
 
 from schemas.funnel import FunnelNodeSchema, FunnelSchemaV2
 
@@ -197,6 +197,13 @@ class GatewayConnectionCreateRequest(BaseModel):
     model_config = ConfigDict(populate_by_name=True)
 
 
+class BotRevenueDayResponse(BaseModel):
+    date: date
+    revenue_minor: int = Field(alias="revenueMinor", ge=0)
+
+    model_config = ConfigDict(populate_by_name=True)
+
+
 class BotApiResponse(BaseModel):
     platform: str = "telegram"
     id: int
@@ -224,6 +231,7 @@ class BotApiResponse(BaseModel):
     subscription_auto_renew: Optional[bool] = Field(None, alias="subscriptionAutoRenew")
     sales: int = Field(default=0)
     revenue: float = Field(default=0.0)
+    revenue_7d: Optional[List[BotRevenueDayResponse]] = Field(default=None, alias="revenue7d")
     payment_provider: Optional[str] = Field(None, alias="paymentProvider")
     has_payment_credentials: bool = Field(default=False, alias="hasPaymentCredentials")
     token_preview: Optional[str] = Field(None, alias="tokenPreview")

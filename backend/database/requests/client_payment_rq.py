@@ -1,9 +1,10 @@
 """Persistence operations for individual payments made to client bots."""
 
 import uuid
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, time, timedelta, timezone
 from decimal import Decimal
 from typing import Any, NamedTuple
+from zoneinfo import ZoneInfo
 
 from fastapi.encoders import jsonable_encoder
 from sqlalchemy import and_, delete, func, or_, select, update
@@ -60,26 +61,78 @@ async def get_bot_overview_stats(bot_id: int) -> BotOverviewStats:
         return BotOverviewStats(int(views), int(clicks), int(paid_users), int(sales), Decimal(revenue))
 
 
-async def get_bulk_client_payment_stats(bot_ids: list[int]) -> dict[int, tuple[int, Decimal]]:
-    """Return payment stats for multiple bots in a single query (prevents N+1 in getBots)."""
+class BotRevenueDay(NamedTuple):
+    date: date
+    revenue_minor: int
+
+
+class BotCardPaymentStats(NamedTuple):
+    sales: int
+    revenue: Decimal
+    revenue_7d: tuple[BotRevenueDay, ...] | None
+
+
+_MOSCOW = ZoneInfo("Europe/Moscow")
+
+
+def _bot_card_revenue_window() -> tuple[datetime, tuple[date, ...], tuple[datetime, ...]]:
+    as_of = datetime.now(timezone.utc)
+    first_day = as_of.astimezone(_MOSCOW).date() - timedelta(days=6)
+    days = tuple(first_day + timedelta(days=index) for index in range(7))
+    bounds = tuple(
+        datetime.combine(first_day + timedelta(days=index), time.min, tzinfo=_MOSCOW).astimezone(timezone.utc)
+        for index in range(8)
+    )
+    return as_of, days, bounds
+
+
+def empty_bot_card_revenue() -> tuple[BotRevenueDay, ...]:
+    _, days, _ = _bot_card_revenue_window()
+    return tuple(BotRevenueDay(day, 0) for day in days)
+
+
+async def get_bulk_client_payment_stats(bot_ids: list[int]) -> dict[int, BotCardPaymentStats]:
+    """All-time KPI plus seven calendar days of confirmed RUB receipts in one bulk query."""
     if not bot_ids:
         return {}
+
+    as_of, days, bounds = _bot_card_revenue_window()
+    paid_at = ClientPayment.paid_at
+    money = and_(ClientPayment.currency == "RUB", ClientPayment.amount > 0)
+    daily_revenue = [
+        func.sum(ClientPayment.amount).filter(money, paid_at >= lower, paid_at < upper, paid_at <= as_of)
+        for lower, upper in zip(bounds, bounds[1:])
+    ]
+    # A legacy confirmed payment without paid_at has no reliable day: do not turn it into zero
+    # or guess from its invoice creation date. Refunds and archived CRM leads are filtered out.
+    missing_paid_at = func.count(ClientPayment.id).filter(money, paid_at.is_(None))
     async with async_session() as session:
         result = await session.execute(
             select(
                 ClientPayment.bot_id,
                 func.count(ClientPayment.id),
-                func.coalesce(func.sum(ClientPayment.amount), Decimal("0.00")),
+                func.sum(ClientPayment.amount),
+                missing_paid_at,
+                *daily_revenue,
             )
-            .join(Lead, Lead.id == ClientPayment.lead_id)
-            .where(ClientPayment.bot_id.in_(bot_ids), ClientPayment.status == "succeeded", Lead.is_archived.is_(False))
+            .join(Lead, and_(Lead.id == ClientPayment.lead_id, Lead.bot_id == ClientPayment.bot_id))
+            .where(
+                ClientPayment.bot_id.in_(bot_ids),
+                ClientPayment.status == "succeeded",
+                Lead.is_archived.is_(False),
+            )
             .group_by(ClientPayment.bot_id)
         )
-        stats = {row[0]: (int(row[1] or 0), Decimal(row[2] or 0)) for row in result.all()}
-        for b_id in bot_ids:
-            if b_id not in stats:
-                stats[b_id] = (0, Decimal("0.00"))
-        return stats
+        stats = {}
+        for bot_id, sales, revenue, undated, *amounts in result:
+            series = None if undated else tuple(
+                BotRevenueDay(day, int(Decimal(amount or 0) * 100))
+                for day, amount in zip(days, amounts)
+            )
+            stats[bot_id] = BotCardPaymentStats(int(sales), Decimal(revenue or 0), series)
+
+    empty = BotCardPaymentStats(0, Decimal("0.00"), tuple(BotRevenueDay(day, 0) for day in days))
+    return {bot_id: stats.get(bot_id, empty) for bot_id in bot_ids}
 
 
 async def get_chart_data(

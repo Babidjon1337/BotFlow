@@ -67,6 +67,11 @@ export type DeliveryType = 'link' | 'invite' | 'file';
 
 export type BotPlatform = 'telegram' | 'max';
 
+export interface BotRevenueDay {
+  date: string;
+  revenueMinor: number;
+}
+
 export interface BotConfig {
   platform?: BotPlatform;
   id: string;
@@ -85,6 +90,7 @@ export interface BotConfig {
   subscriptionAutoRenew?: boolean | null;
   sales?: number;
   revenue?: number;
+  revenue7d?: BotRevenueDay[] | null;
   token?: string;
   paymentProvider?: string;
   hasPaymentCredentials?: boolean;

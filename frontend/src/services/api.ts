@@ -1,4 +1,4 @@
-import type { BotPlatform, FunnelNode, TariffItem, TariffMetrics } from "../types";
+import type { BotPlatform, BotRevenueDay, FunnelNode, TariffItem, TariffMetrics } from "../types";
 import type { ApiBot } from "./botMapper";
 
 export type SubscriptionStatus = "none" | "active" | "expired";
@@ -660,7 +660,7 @@ export const apiService = {
   },
 
   async resetBotLeads(botId: string | number) {
-    return fetchApi<{ status: string; archivedCount: number; archivedBroadcasts: number }>(`/api/bots/${botId}/leads`, {
+    return fetchApi<{ status: string; archivedCount: number; archivedBroadcasts: number; revenue7d?: BotRevenueDay[] }>(`/api/bots/${botId}/leads`, {
       method: "DELETE",
     });
   },

@@ -17,6 +17,18 @@ import { useAppState } from "../../providers/AppStateProvider";
 import { useBotToggle } from "../../hooks/useBotToggle";
 import { useBotSelectionGuard } from "../../hooks/useBotSelectionGuard";
 import { getBotAvatarColors } from "../../utils";
+import type { BotConfig } from "../../types";
+import { mapRevenueDays } from "../../services/botMapper";
+
+function clearBotCardStats(bot: BotConfig, resetDays: BotConfig['revenue7d']): BotConfig {
+  return {
+    ...bot,
+    usersCount: 0,
+    sales: 0,
+    revenue: 0,
+    revenue7d: resetDays ?? bot.revenue7d?.map(day => ({ ...day, revenueMinor: 0 })) ?? null,
+  };
+}
 
 export const BotManagement = () => {
   const {
@@ -104,10 +116,11 @@ export const BotManagement = () => {
     try {
       const { apiService } = await import('../../services/api');
       const result = await apiService.resetBotLeads(botId);
+      const resetDays = mapRevenueDays(result.revenue7d)?.map(day => ({ ...day, revenueMinor: 0 }));
       setAppState(prev => ({
         ...prev,
-        bots: prev.bots.map(bot => bot.id === botId ? { ...bot, usersCount: 0, sales: 0, revenue: 0 } : bot),
-        activeBot: prev.activeBot?.id === botId ? { ...prev.activeBot, usersCount: 0, sales: 0, revenue: 0 } : prev.activeBot,
+        bots: prev.bots.map(bot => bot.id === botId ? clearBotCardStats(bot, resetDays) : bot),
+        activeBot: prev.activeBot?.id === botId ? clearBotCardStats(prev.activeBot, resetDays) : prev.activeBot,
       }));
       showAlert({
         title: 'CRM очищена',
@@ -198,7 +211,7 @@ export const BotManagement = () => {
                 transition={{ delay: index * 0.05 }}
                 className={!isActive ? "pt-2 md:pt-2.5" : ""}
               >
-                <div className="relative group bg-[var(--color-surface)] border border-[var(--color-border)] rounded-[18px] p-3.5 sm:p-4 md:p-5 flex flex-col gap-3 md:gap-3.5 transition-all hover:shadow-lg hover:border-[var(--color-primary)]/30">
+                <article aria-label={bot.name} className="relative group bg-[var(--color-surface)] border border-[var(--color-border)] rounded-[18px] p-3.5 sm:p-4 md:p-5 flex flex-col gap-3 md:gap-3.5 transition-all hover:shadow-lg hover:border-[var(--color-primary)]/30">
                   {/* --- HEADER --- */}
                   <div className="flex items-start justify-between gap-3 sm:gap-4">
                     {/* Left: Avatar + Info */}
@@ -349,9 +362,8 @@ export const BotManagement = () => {
                     </div>
                   </div>
 
-                  {/* --- STATS: три метрики в одну строку + спарклайн справа --- */}
-                  <div className="flex items-center justify-between gap-2 sm:gap-3 rounded-[14px] bg-[var(--color-surface-2)] px-3 py-2.5 sm:px-4 sm:py-3">
-                    <dl className="flex min-w-0 items-center gap-3.5 sm:gap-5 md:gap-7">
+                  <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 rounded-[14px] bg-[var(--color-surface-2)] px-3 py-2.5 sm:px-4 sm:py-3">
+                    <dl className="flex min-w-0 flex-wrap items-center gap-x-3.5 gap-y-1 sm:gap-x-5 md:gap-x-7">
                       <div className="min-w-0">
                         <dt className="text-[10px] sm:text-[11px] font-semibold text-[var(--color-foreground-tertiary)]">Лиды</dt>
                         <dd className="font-accent text-[15px] sm:text-[16px] font-semibold tabular-nums leading-tight text-[var(--color-foreground)]">
@@ -371,13 +383,13 @@ export const BotManagement = () => {
                         </dd>
                       </div>
                     </dl>
-                    {isActive && bot.paymentProvider ? (
-                      <MiniSparkline />
-                    ) : !bot.paymentProvider ? (
+                    {bot.paymentProvider ? (
+                      <BotRevenueTrend days={bot.revenue7d} />
+                    ) : (
                       <span className="shrink-0 rounded-md bg-[var(--color-warning-soft)] px-2 py-1 text-[10px] font-bold text-[var(--color-warning)] whitespace-nowrap">
                         Нет кассы
                       </span>
-                    ) : null}
+                    )}
                   </div>
 
                   {/* --- MAIN ACTION --- */}
@@ -387,7 +399,7 @@ export const BotManagement = () => {
                   >
                     Открыть бота <ArrowRight size={16} />
                   </button>
-                </div>
+                </article>
               </motion.div>
             );
           })}
@@ -397,21 +409,61 @@ export const BotManagement = () => {
   );
 }
 
-/** Плоский спарклайн в карточке бота (сглаженная линия, primary). */
-function MiniSparkline() {
-  // Детализации по дням в списке пока нет — рисуем детерминированную кривую от выручки.
-  const points = [0.35, 0.5, 0.42, 0.66, 0.58, 0.82, 1];
-  const w = 96;
-  const h = 32;
-  const max = Math.max(...points);
-  const step = w / (points.length - 1);
-  const coords = points.map((p, i) => [i * step, h - (p / max) * (h - 6) - 3] as const);
-  const line = coords.map(([x, y], i) => `${i === 0 ? 'M' : 'L'}${x.toFixed(1)},${y.toFixed(1)}`).join(' ');
+const trendCurrency = new Intl.NumberFormat("ru-RU", {
+  style: "currency",
+  currency: "RUB",
+  minimumFractionDigits: 0,
+  maximumFractionDigits: 2,
+});
+
+function BotRevenueTrend({ days }: { days: BotConfig["revenue7d"] }) {
+  const title = "Выручка за 7 дней";
+  const total = days?.reduce((sum, day) => sum + day.revenueMinor, 0) ?? 0;
+  const max = days ? Math.max(...days.map(day => day.revenueMinor)) : 0;
+  const showChart = days && max > 0;
+  const status = days ? (showChart ? trendCurrency.format(total / 100) : "Нет выручки") : "Нет данных";
+  const dailyLabels = (days ?? []).map(day => (
+    day.date.slice(8, 10) + "." + day.date.slice(5, 7) + " — " + trendCurrency.format(day.revenueMinor / 100)
+  ));
+  const step = 14;
+  const height = 22;
+  const summary = title + " (МСК): " + dailyLabels.join("; ");
+
   return (
-    <svg viewBox={`0 0 ${w} ${h}`} className="shrink-0 w-16 h-6 sm:w-24 sm:h-8" aria-hidden="true">
-      <path d={`${line} L${w},${h} L0,${h} Z`} fill="var(--p-100)" stroke="none" className="dark:opacity-20" />
-      <path d={line} fill="none" stroke="var(--color-primary)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
-      <circle cx={w} cy={coords[coords.length - 1][1]} r="3" fill="var(--color-primary)" />
-    </svg>
+    <figure className="ml-auto flex min-w-0 items-end gap-2.5 border-l border-border pl-3">
+      <figcaption className="text-right">
+        <span className="block text-[10px] font-semibold text-fg-secondary" title="По дням, московское время, включая сегодня">
+          {title}
+        </span>
+        <span className="mt-0.5 block text-xs font-semibold tabular-nums text-foreground">{status}</span>
+      </figcaption>
+      {showChart && (
+        <svg
+          viewBox={"0 0 " + step * days.length + " 24"}
+          className="h-6 w-[78px] shrink-0 text-primary sm:w-[98px]"
+          role="img"
+          aria-label={summary}
+        >
+          <title>{summary}</title>
+          <path d={"M0 23 H" + step * days.length} stroke="currentColor" opacity=".25" />
+          {days.map((day, index) => {
+            const barHeight = (day.revenueMinor / max) * height;
+            return barHeight > 0 && (
+              <rect
+                key={day.date}
+                x={index * step + 3}
+                y={23 - barHeight}
+                width="8"
+                height={barHeight}
+                rx="2"
+                fill="currentColor"
+              >
+                <title>{dailyLabels[index]}</title>
+              </rect>
+            );
+          })}
+        </svg>
+      )}
+    </figure>
   );
 }
