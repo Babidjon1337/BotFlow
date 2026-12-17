@@ -81,7 +81,7 @@ try {
         const [,id,suffix='']=p.match(/\/api\/bots\/(\d+)(?:\/(.+))?$/)||[];
         const bot=bots.find(b=>b.id===Number(id))||bots.at(-1);
         if(suffix==='funnel')return ok({version:2,nodes:[],funnelComplete:false});
-        if(suffix==='stats')return ok({views:2,paid_users:1,sales:1,revenue:590,conversion:50});
+        if(suffix==='stats')return ok({views:2,clicks:1,paid_users:1,sales:1,revenue:590,conversion:50});
         if(suffix==='stats/chart')return ok({points:[]});
         if(suffix==='readiness')return ok({isReady:false,reasons:[],reasonDetails:[]});
         if(suffix==='tariffs')return ok({tariffs:[]});
@@ -118,7 +118,9 @@ try {
         const section=name=>botNav.getByRole('button',{name,exact:true});
         const settled=()=>page.waitForFunction(()=>{
           const screen=document.querySelector('main[data-app-scroll-container] > div');
-          return !!screen&&getComputedStyle(screen).opacity==='1';
+          if(!screen)return false;
+          const style=getComputedStyle(screen);
+          return style.opacity==='1'&&(style.transform==='none'||Math.abs(new DOMMatrixReadOnly(style.transform).m42)<0.5);
         });
         const list=()=>page.getByRole('heading',{name:'Мои боты',exact:true}).waitFor();
         const snap=label=>shots?page.screenshot({path:path.join(shots,width+'-'+label+'.png'),animations:'disabled'}):Promise.resolve();
@@ -226,9 +228,14 @@ try {
         await check('switch bot');
         await page.evaluate(()=>window.Telegram.WebApp.fixtureNativeBack());
         await list();
-        await open.click();
-        await back.click();
-        await list();
+        for(let round=0;round<5;round++){
+          await open.click();
+          await back.click();
+          await list();
+          // Header can update before old content exits. Require the actual list CTA after each fast back.
+          await contents.getByRole('button',{name:'Создать бота'}).first().waitFor();
+          assert.equal(await contents.getByRole('heading',{name:'Обзор бота',exact:true}).count(),0);
+        }
       }
       await page.getByRole('button',{name:'Создать бота'}).first().click();
       const modal=page.getByRole('dialog'),submit=modal.getByRole('button',{name:'Создать черновик'});
@@ -308,9 +315,16 @@ try {
       await account('Подписка').click();
       await page.getByRole('heading',{name:'Мои боты',exact:true}).waitFor();
       await check('billing');
+      const adminResponses=shellMode?Promise.all(['/api/admin/overview','/api/admin/operations'].map(
+        path=>page.waitForResponse(r=>new URL(r.url()).pathname===path&&r.ok())
+      )):null;
       await account('Админка').click();
       await page.getByRole('navigation',{name:'Разделы администрирования'}).waitFor();
       await check('admin');
+      if(adminResponses){
+        // Finish the fixture responses before leaving this document for checkout; WebKit aborts pending requests on navigation.
+        for(const response of await adminResponses)await response.finished();
+      }
       if(shellMode){
         await page.goto('http://127.0.0.1/checkout/mobile-fixture');
         await page.getByRole('heading',{name:'Тестовый тариф',exact:true}).waitFor();
