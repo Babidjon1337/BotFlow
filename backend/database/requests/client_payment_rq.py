@@ -632,7 +632,7 @@ async def get_lead_subscriptions(
     return recurring
 
 
-async def get_telegram_subscription_payment_lead_id(
+async def get_messenger_subscription_payment_lead_id(
     payment_id: uuid.UUID | str, *, bot_id: int, telegram_id: int,
 ) -> int | None:
     """Resolve the original paid subscription owner, including archived leads."""
@@ -666,6 +666,89 @@ async def get_telegram_subscription_payment_lead_id(
     ):
         return None
     return lead_id
+
+
+async def get_unlinked_messenger_renewal(bot_id: int, telegram_id: int) -> ClientPayment | None:
+    """Find a provably paid recent renewal that cannot expose management actions."""
+    from database.models import PaymentAttempt, Subscription
+
+    async with async_session() as session:
+        renewed = (await session.scalars(
+            select(ClientPayment)
+            .join(Lead, Lead.id == ClientPayment.lead_id)
+            .where(
+                Lead.bot_id == bot_id,
+                Lead.telegram_id == telegram_id,
+                ClientPayment.bot_id == bot_id,
+                ClientPayment.status == "succeeded",
+                ClientPayment.idempotence_key.startswith("renewal-"),
+            )
+            .order_by(ClientPayment.created_at.desc())
+            .limit(30)
+        )).all()
+        candidates = {}
+        for payment in renewed:
+            snapshot = payment.tariff_snapshot or {}
+            if not snapshot.get("is_recurring_renewal") or snapshot.get("subscription_terminated_at"):
+                continue
+            try:
+                attempt_id = uuid.UUID(payment.idempotence_key.removeprefix("renewal-"))
+            except ValueError:
+                continue
+            candidates[attempt_id] = payment
+        if not candidates:
+            return None
+
+        verified = (await session.execute(
+            select(PaymentAttempt, Subscription)
+            .join(Subscription, Subscription.id == PaymentAttempt.subscription_id)
+            .where(
+                PaymentAttempt.id.in_(candidates),
+                PaymentAttempt.status == "succeeded",
+                Subscription.bot_id == bot_id,
+                Subscription.status != "terminated",
+            )
+            .order_by(PaymentAttempt.paid_at.desc())
+        )).all()
+        now = datetime.now(timezone.utc)
+        for attempt, sub in verified:
+            payment = candidates[attempt.id]
+            if (
+                sub.lead_id != payment.lead_id
+                or sub.provider != payment.provider
+                or attempt.provider != payment.provider
+                or attempt.amount != payment.amount
+                or attempt.currency != payment.currency
+                or attempt.provider_payment_id != payment.provider_payment_id
+            ):
+                continue
+            snapshot = payment.tariff_snapshot
+            period = next((snapshot[key] for key in (
+                "recurring_period", "recurringPeriod", "billing_period", "billingPeriod",
+            ) if snapshot.get(key)), None)
+            paid_at = attempt.paid_at
+            if not paid_at or not period:
+                continue
+            if paid_at.tzinfo is None:
+                paid_at = paid_at.replace(tzinfo=timezone.utc)
+            if paid_at + compute_recurring_period_delta(period) <= now:
+                continue
+
+            initial = await session.get(ClientPayment, sub.initial_payment_id) if sub.initial_payment_id else None
+            if initial is None:
+                return payment
+            if (initial.bot_id, initial.lead_id, initial.tariff_id) != (
+                bot_id, payment.lead_id, payment.tariff_id,
+            ):
+                return payment
+            old = initial.tariff_snapshot or {}
+            if old.get("subscription_terminated_at"):
+                continue
+            if initial.status != "succeeded" or not {"recurring", "subscription"}.intersection(
+                (old.get("payment_type"), old.get("paymentType"))
+            ):
+                return payment
+    return None
 
 
 async def cancel_client_payment_subscription(

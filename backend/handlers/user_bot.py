@@ -1764,6 +1764,21 @@ async def _render_lead_subscription_card(
         )
 
     if not cards:
+        if telegram_id is not None:
+            from database.requests.client_payment_rq import get_unlinked_messenger_renewal
+
+            payment = await get_unlinked_messenger_renewal(bot_config.id, telegram_id)
+            if payment is not None:
+                snapshot = payment.tariff_snapshot or {}
+                label = escape(str(snapshot.get("name") or snapshot.get("title") or "Тариф"))
+                currency = "₽" if payment.currency == "RUB" else escape(payment.currency)
+                amount = f"{payment.amount:.2f}".replace(".", ",")
+                return (
+                    f"<b>Оплата за продление подтверждена</b>\n{label} · {amount} {currency}\n\n"
+                    "Не удалось связать оплату с исходной подпиской. "
+                    "Не оплачивайте повторно и обратитесь к владельцу бота.",
+                    None,
+                )
         return "У вас нет активных подписок в этом боте.", None
 
     total = len(cards)
@@ -1941,12 +1956,12 @@ async def cb_cancel_subscription(callback: CallbackQuery):
         await callback.answer("Бот не найден.", show_alert=True)
         return
 
-    from database.requests.client_payment_rq import get_telegram_subscription_payment_lead_id
+    from database.requests.client_payment_rq import get_messenger_subscription_payment_lead_id
 
     if not callback.message or callback.message.chat.type != "private":
         await callback.answer("Откройте личный чат с ботом.", show_alert=True)
         return
-    lead_id = await get_telegram_subscription_payment_lead_id(
+    lead_id = await get_messenger_subscription_payment_lead_id(
         payment_id_str, bot_id=bot_config.id, telegram_id=callback.from_user.id,
     )
     if lead_id is None:
@@ -1993,12 +2008,12 @@ async def cb_resume_subscription(callback: CallbackQuery):
         await callback.answer("Бот не найден.", show_alert=True)
         return
 
-    from database.requests.client_payment_rq import get_telegram_subscription_payment_lead_id
+    from database.requests.client_payment_rq import get_messenger_subscription_payment_lead_id
 
     if not callback.message or callback.message.chat.type != "private":
         await callback.answer("Откройте личный чат с ботом.", show_alert=True)
         return
-    lead_id = await get_telegram_subscription_payment_lead_id(
+    lead_id = await get_messenger_subscription_payment_lead_id(
         payment_id_str, bot_id=bot_config.id, telegram_id=callback.from_user.id,
     )
     if lead_id is None:

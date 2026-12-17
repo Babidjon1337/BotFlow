@@ -16,6 +16,8 @@ from database.requests.client_payment_rq import (
     cancel_client_payment_subscription,
     create_client_payment,
     get_client_payment,
+    get_messenger_subscription_payment_lead_id,
+    get_unlinked_messenger_renewal,
     mark_client_payment_succeeded,
     resume_client_payment_subscription,
 )
@@ -157,8 +159,8 @@ def _welcome_rows(start_node, checkout):
     return rows + [[_callback("Мои подписки", "my_subscriptions")]]
 
 
-async def _show_subscriptions(send, bot_config, lead, action):
-    if lead is None:
+async def _show_subscriptions(send, bot_config, lead, action, *, max_user_id=None):
+    if lead is None and max_user_id is None:
         await send("У вас нет активных подписок в этом боте.")
         return
     notice = ""
@@ -169,8 +171,14 @@ async def _show_subscriptions(send, bot_config, lead, action):
             if command == "cancel_sub"
             else resume_client_payment_subscription
         )
+        lead_id = lead.id if max_user_id is None else await get_messenger_subscription_payment_lead_id(
+            target, bot_id=bot_config.id, telegram_id=max_user_id,
+        )
+        if lead_id is None:
+            await send("Подписка не найдена.")
+            return
         try:
-            payment = await change(payment_id=target, lead_id=lead.id, bot_id=bot_config.id)
+            payment = await change(payment_id=target, lead_id=lead_id, bot_id=bot_config.id)
         except ValueError as exc:
             await send(str(exc))
             return
@@ -182,7 +190,22 @@ async def _show_subscriptions(send, bot_config, lead, action):
             if command == "cancel_sub"
             else "Автосписание включено."
         )
-    cards = await _get_lead_active_subscription_cards(bot_config, lead)
+    cards = (
+        await _get_lead_active_subscription_cards(bot_config, lead)
+        if max_user_id is None else
+        await _get_lead_active_subscription_cards(bot_config, telegram_id=max_user_id)
+    )
+    if not cards and max_user_id is not None and not notice:
+        payment = await get_unlinked_messenger_renewal(bot_config.id, max_user_id)
+        if payment is not None:
+            snapshot = payment.tariff_snapshot or {}
+            name = snapshot.get("name") or snapshot.get("title") or "Тариф"
+            await send(
+                f"Оплата за продление подтверждена: {name} · {_price(payment.amount)}.\n"
+                "Не удалось связать оплату с исходной подпиской. "
+                "Не оплачивайте повторно и обратитесь к владельцу бота."
+            )
+            return
     if not cards:
         await send(notice or "У вас нет активных подписок в этом боте.")
         return
@@ -428,10 +451,10 @@ async def handle_update(bot_config, update, http_session):
         except MaxAPIError:
             logger.debug("Не удалось подтвердить callback MAX для бота %s", bot_config.id)
 
-    lead = await get_lead(bot_config.id, user["user_id"])
     if action == "my_subscriptions" or action.startswith(("cancel_sub:", "resume_sub:")):
-        await _show_subscriptions(send, bot_config, lead, action)
+        await _show_subscriptions(send, bot_config, None, action, max_user_id=user["user_id"])
         return
+    lead = await get_lead(bot_config.id, user["user_id"])
     if action not in {"start", "agree", "tariffs"} and not action.startswith(
         ("tariff:", "buy:", "manual_invoice:")
     ):
