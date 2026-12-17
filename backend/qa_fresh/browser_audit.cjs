@@ -43,8 +43,25 @@ try {
     const bots=[{...active},...(shellMode?[{...second}]:[])];
     let made=0;
     page.on('pageerror',e=>errors.push(e.message));
-    await page.addInitScript(({mobile,safeTop,height})=>{
+    await page.addInitScript(({mobile,safeTop,height,sseFixture})=>{
       const nativeBack=new Set();
+      if(sseFixture){
+        const browserFetch=window.fetch.bind(window);
+        // Keep only the test SSE connection open without network. Ending it immediately would schedule repeated requests during checkout navigation.
+        window.fetch=(input,init)=>{
+          const url=new URL(typeof input==='string'||input instanceof URL?input:input.url,location.href);
+          if(url.origin===location.origin&&url.pathname==='/api/events'&&init?.method==='POST'){
+            const body=new ReadableStream({
+              start(controller){
+                controller.enqueue(new TextEncoder().encode(': offline browser fixture\n\n'));
+                init.signal?.addEventListener('abort',()=>controller.close(),{once:true});
+              },
+            });
+            return Promise.resolve(new Response(body,{status:200,headers:{'Content-Type':'text/event-stream'}}));
+          }
+          return browserFetch(input,init);
+        };
+      }
       localStorage.setItem('bot_father_theme','dark');
       window.Telegram={WebApp:{
         platform:mobile?'ios':'tdesktop',viewportHeight:height,contentSafeAreaInset:{top:safeTop,bottom:safeTop?20:0,left:0,right:0},initData:'offline-only',initDataUnsafe:{user:{id:62014,first_name:'QA'}},
@@ -52,7 +69,7 @@ try {
         BackButton:{show(){},hide(){},onClick(cb){nativeBack.add(cb);},offClick(cb){nativeBack.delete(cb);}},
         fixtureNativeBack(){for(const cb of [...nativeBack])cb();}, HapticFeedback:{notificationOccurred(){}},
       }};
-    },{mobile,safeTop,height});
+    },{mobile,safeTop,height,sseFixture:Boolean(shellMode)});
     await page.route('**/*',async r=>{
       const req=r.request(),url=new URL(req.url()),p=url.pathname,m=req.method();
       if(url.hostname!=='127.0.0.1')return r.abort();
