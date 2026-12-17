@@ -65,6 +65,9 @@ async def reconcile_yookassa_client_payment(
             telegram_id=verified.telegram_id,
         )
 
+    if payment.status == "refunded":
+        return False
+
     if verified.customer_email and payment.lead_id:
         await update_lead_email(payment.lead_id, verified.customer_email)
 

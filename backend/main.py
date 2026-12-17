@@ -533,6 +533,11 @@ async def _process_payment_webhook(
         except ClientPaymentInvariantError as exc:
             raise PaymentWebhookError(str(exc)) from exc
 
+        if payment.status == "refunded":
+            if normalized_provider == "robokassa":
+                return PlainTextResponse(f"OK{verified_payment.payment_id}")
+            return {"status": "ok"}
+
         if verified_payment.customer_email and payment.lead_id:
             try:
                 from database.requests.user_rq import update_lead_email

@@ -287,6 +287,11 @@ async def mark_client_payment_succeeded(
                 "Verified payer does not match the local order"
             )
 
+        # Providers may retry their original success webhook after a refund.
+        # A verified replay must never restore money, access, or renewal state.
+        if payment.status == "refunded":
+            return payment, False
+
         newly_paid = payment.status != "succeeded"
         payment.provider_payment_id = provider_payment_id
         payment.status = "succeeded"
