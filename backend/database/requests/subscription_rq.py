@@ -6,8 +6,8 @@ import logging
 from typing import Optional, Sequence
 import uuid
 
-from sqlalchemy import desc, func, select
-from sqlalchemy.orm import selectinload
+from sqlalchemy import and_, desc, func, select
+from sqlalchemy.orm import aliased, selectinload
 
 from database.models import (
     async_session,
@@ -19,6 +19,12 @@ from database.models import (
     Subscription,
 )
 from database.requests.chat_access_rq import compute_recurring_period_delta
+from database.requests.recurring_identity_rq import (
+    RECURRING_HOLD,
+    different_identity_contract,
+    has_identity_contract,
+    lock_recurring_bot,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -28,93 +34,65 @@ async def create_subscription_from_payment(
     binding_id: Optional[str] = None,
     subscription_id: Optional[str] = None,
 ) -> Optional[Subscription]:
-    """Create or update a Subscription row upon successful initial payment for a recurring tariff."""
-    snapshot = payment.tariff_snapshot or {}
-    is_recurring = (
-        snapshot.get("payment_type") == "recurring"
-        or snapshot.get("paymentType") == "recurring"
-    )
-    if not is_recurring or snapshot.get("is_recurring_renewal") is True:
-        return None
-
-    period = (
-        snapshot.get("recurring_period")
-        or snapshot.get("recurringPeriod")
-        or snapshot.get("billing_period")
-        or snapshot.get("billingPeriod")
-    )
-    delta = compute_recurring_period_delta(period)
-    paid_time = payment.paid_at or payment.created_at or datetime.now(timezone.utc)
-    next_charge = paid_time + delta
-
+    """Register one recurring contract; never rewrite a different paid receipt or grant."""
     async with async_session() as session:
-        # Serialize webhook retries and respect a cancellation made after the
-        # webhook originally read the payment.
-        current_payment = await session.get(ClientPayment, payment.id, with_for_update=True)
-        if not current_payment or current_payment.status != "succeeded":
+        if not await lock_recurring_bot(session, payment.bot_id):
             return None
-        snapshot = current_payment.tariff_snapshot or {}
-        if snapshot.get("auto_renew") is False:
+        current = await session.get(ClientPayment, payment.id, with_for_update=True)
+        if not current or current.status != "succeeded" or current.bot_id != payment.bot_id:
+            return None
+        payment = current  # use the verified, locked payment, not the stale webhook object
+        snapshot = payment.tariff_snapshot or {}
+        if (
+            not {"recurring", "subscription"}.intersection(
+                (snapshot.get("payment_type"), snapshot.get("paymentType"))
+            )
+            or snapshot.get("is_recurring_renewal")
+            or snapshot.get("subscription_terminated_at")
+            or snapshot.get("auto_renew") is False
+        ):
             return None
 
-        # Payments are commonly returned from a closed SQLAlchemy session by
-        # webhook and fulfillment code. Never lazy-load payment.lead here:
-        # fetch the scalar Telegram ID in the session that creates the row.
         lead_telegram_id = await session.scalar(
-            select(Lead.telegram_id).where(
-                Lead.id == payment.lead_id,
-                Lead.bot_id == payment.bot_id,
-            )
+            select(Lead.telegram_id).where(Lead.id == payment.lead_id, Lead.bot_id == payment.bot_id)
         )
-
-        # Check if subscription already exists for this payment or lead+tariff
-        existing = await session.scalar(
-            select(Subscription).where(
-                Subscription.bot_id == payment.bot_id,
-                Subscription.lead_id == payment.lead_id,
-                Subscription.tariff_id == payment.tariff_id,
-                (Subscription.initial_payment_id == payment.id)
-                | Subscription.status.in_(["active", "past_due"]),
-            )
-            .order_by(Subscription.created_at.desc())
-            .limit(1)
-            .with_for_update(of=Subscription)
-        )
+        if lead_telegram_id is None or not payment.tariff_id or not payment.tariff_id.strip():
+            return None
 
         effective_binding = binding_id or (payment.provider_payment_id if payment.provider == "prodamus" else None)
-
-        if existing:
-            if existing.initial_payment_id == payment.id or (
-                existing.last_charge_at and existing.last_charge_at >= paid_time
+        # Replay the exact payment idempotently without re-pointing anyone's contract.
+        exact = await session.scalar(select(Subscription).where(
+            Subscription.bot_id == payment.bot_id,
+            Subscription.lead_id == payment.lead_id,
+            Subscription.tariff_id == payment.tariff_id,
+            Subscription.initial_payment_id == payment.id,
+        ).order_by(Subscription.created_at.desc()).limit(1).with_for_update(of=Subscription))
+        if exact is not None:
+            if (
+                exact.status in ("active", "past_due") and not exact.provider_payment_method_id
+                and effective_binding and (exact.tariff_snapshot or {}).get("auto_renew", True) is True
             ):
-                if (
-                    existing.initial_payment_id == payment.id
-                    and existing.status in ("active", "past_due")
-                    and not existing.provider_payment_method_id
-                    and effective_binding
-                ):
-                    existing.provider_payment_method_id = effective_binding
-                    await session.commit()
-                    await session.refresh(existing)
-                return existing
-            # Update existing active subscription with fresh payment method / next_charge
-            existing.initial_payment_id = payment.id
-            existing.amount = payment.amount
-            existing.currency = payment.currency
-            existing.provider = payment.provider
-            if effective_binding:
-                existing.provider_payment_method_id = effective_binding
-            if subscription_id:
-                existing.provider_subscription_id = subscription_id
-            existing.next_charge_at = next_charge
-            existing.last_charge_at = paid_time
-            existing.status = "active"
-            existing.retry_count = 0
-            existing.last_error = None
+                exact.provider_payment_method_id = effective_binding
+                await session.commit()
+                await session.refresh(exact)
+            return exact
+
+        if await has_identity_contract(
+            session, bot_id=payment.bot_id, lead_id=payment.lead_id, tariff_id=payment.tariff_id,
+        ):
+            # An already verified second purchase still gets its own receipt and access.
+            # No second auto-renewal is created and the first contract is not modified.
+            payment.tariff_snapshot = {**snapshot, "auto_renew": False, "duplicate_recurring_registration": True}
             await session.commit()
-            await session.refresh(existing)
-            logger.info("Обновлена рекуррентная подписка %s (lead_id=%s, bot_id=%s)", existing.id, payment.lead_id, payment.bot_id)
-            return existing
+            logger.warning("Paid recurring purchase recorded without duplicate auto-renewal (bot_id=%s)", payment.bot_id)
+            return None
+
+        period = (
+            snapshot.get("recurring_period") or snapshot.get("recurringPeriod")
+            or snapshot.get("billing_period") or snapshot.get("billingPeriod")
+        )
+        paid_time = payment.paid_at or payment.created_at or datetime.now(timezone.utc)
+        next_charge = paid_time + compute_recurring_period_delta(period)
 
         new_sub = Subscription(
             bot_id=payment.bot_id,
@@ -143,9 +121,11 @@ async def create_subscription_from_payment(
 async def get_due_subscriptions(limit: int = 50) -> list[Subscription]:
     """Retrieve active subscriptions whose next_charge_at <= now and auto_renew is enabled."""
     now = datetime.now(timezone.utc)
+    current_lead = aliased(Lead)
     async with async_session() as session:
         result = await session.scalars(
             select(Subscription)
+            .join(current_lead, and_(current_lead.id == Subscription.lead_id, current_lead.bot_id == Subscription.bot_id))
             .options(
                 selectinload(Subscription.bot),
                 selectinload(Subscription.lead),
@@ -153,6 +133,7 @@ async def get_due_subscriptions(limit: int = 50) -> list[Subscription]:
             .where(
                 Subscription.status.in_(["active", "past_due"]),
                 Subscription.next_charge_at <= now,
+                ~different_identity_contract(current_lead),
                 ~select(PaymentAttempt.id).where(
                     PaymentAttempt.subscription_id == Subscription.id,
                     PaymentAttempt.status == "pending",
@@ -201,6 +182,9 @@ async def create_payment_attempt(
 ) -> PaymentAttempt:
     """Create a pending payment attempt record with unique idempotency key."""
     async with async_session() as session:
+        bot_id = await session.scalar(select(Subscription.bot_id).where(Subscription.id == subscription_id))
+        if bot_id is None or not await lock_recurring_bot(session, bot_id):
+            raise ValueError("Подписка не найдена.")
         sub = await session.get(Subscription, subscription_id, with_for_update=True)
         allowed_statuses = {"active", "past_due", "failed"} if manual else {"active", "past_due"}
         if not sub or sub.status not in allowed_statuses:
@@ -221,6 +205,10 @@ async def create_payment_attempt(
             or sub.provider != provider or sub.amount != amount or sub.currency != currency
         ):
             raise ValueError("Дата или условия списания изменились.")
+        if await has_identity_contract(
+            session, bot_id=sub.bot_id, lead_id=sub.lead_id, tariff_id=sub.tariff_id, exclude_id=sub.id,
+        ):
+            raise ValueError(RECURRING_HOLD)
         outstanding = await session.scalar(select(PaymentAttempt.id).where(
             PaymentAttempt.subscription_id == subscription_id,
             PaymentAttempt.status == "pending",

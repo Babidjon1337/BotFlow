@@ -11,6 +11,7 @@ from urllib.parse import urlencode, urlsplit
 from prodamuspy import ProdamusPy
 from database.models import BotConfig, ClientPayment
 from database.requests.client_payment_rq import set_client_payment_provider_id
+from database.requests.recurring_identity_rq import ensure_recurring_purchase_available
 from services.security import crypto
 from loggers import logger
 from config import WEBHOOK_URL
@@ -252,6 +253,8 @@ async def generate_payment_link(
     Универсальная функция генерации платежной ссылки.
     Определяет провайдера бота, расшифровывает ключи и возвращает готовую ссылку.
     """
+    if client_payment is not None:
+        await ensure_recurring_purchase_available(client_payment)
     if not bot_config.payment_provider or not bot_config.payment_creds_enc:
         logger.warning(f"У бота {bot_config.id} не настроена платежная система!")
         return None
@@ -991,6 +994,12 @@ async def send_success_message(
             )
             if is_recurring and isinstance(node_success, dict):
                 cur_content = node_success.get("content") or ""
+                if tariff_data.get("duplicate_recurring_registration"):
+                    cur_content = (
+                        cur_content.rstrip()
+                        + "\n\nЭта покупка оплачена отдельно. Второе автопродление не подключалось."
+                    )
+                    node_success["content"] = cur_content
                 if "/sub" not in cur_content:
                     node_success["content"] = (
                         cur_content.rstrip()

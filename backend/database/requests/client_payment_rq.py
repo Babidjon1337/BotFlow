@@ -12,6 +12,12 @@ from sqlalchemy.orm import joinedload
 
 from database.models import BotConfig, ClientPayment, Lead, ScheduledTask, Tariff, async_session
 from database.requests.chat_access_rq import compute_recurring_period_delta
+from database.requests.recurring_identity_rq import (
+    RECURRING_CONFLICT,
+    RecurringIdentityConflict,
+    has_identity_contract,
+    lock_recurring_bot,
+)
 
 
 class ClientPaymentInvariantError(ValueError):
@@ -662,14 +668,16 @@ async def get_lead_subscriptions(
                 )
             ).all()
         )
-        states = {
-            payment_id: (status, snapshot)
-            for payment_id, status, snapshot in (await session.execute(
-                select(Subscription.initial_payment_id, Subscription.status, Subscription.tariff_snapshot)
-                .where(Subscription.bot_id == bot_id, Subscription.lead_id.in_(owned_leads))
-                .order_by(Subscription.created_at.asc())
-            )).all()
-        }
+        rows_state = (await session.execute(
+            select(Subscription.initial_payment_id, Subscription.status, Subscription.tariff_snapshot, Subscription.tariff_id)
+            .where(Subscription.bot_id == bot_id, Subscription.lead_id.in_(owned_leads))
+            .order_by(Subscription.created_at.asc())
+        )).all()
+        states = {payment_id: (status, snapshot) for payment_id, status, snapshot, _ in rows_state}
+        counts: dict[str, int] = {}
+        for _, status, snapshot, tariff_id in rows_state:
+            if tariff_id and status in ("active", "past_due") and (snapshot or {}).get("auto_renew", True) is True:
+                counts[tariff_id] = counts.get(tariff_id, 0) + 1
     recurring = []
     for payment in rows:
         snapshot = payment.tariff_snapshot
@@ -679,12 +687,23 @@ async def get_lead_subscriptions(
             continue
         if payment.id in states:
             status, state_snapshot = states[payment.id]
+            enabled = status in ("active", "past_due") and (state_snapshot or {}).get("auto_renew", True) is True
             # Rows are detached. This is the display projection, not a DB write.
             payment.tariff_snapshot = {
                 **snapshot,
                 **({"subscription_terminated_at": True} if status == "terminated" else {}),
-                "auto_renew": status in ("active", "past_due")
-                              and (state_snapshot or {}).get("auto_renew", True) is True,
+                "auto_renew": enabled,
+                "registered_subscription": True,
+                "registered_auto_renew": enabled,
+                "recurring_identity_conflict": enabled and counts.get(payment.tariff_id, 0) > 1,
+            }
+        elif not snapshot.get("is_recurring_renewal") and counts.get(payment.tariff_id, 0):
+            # A past receipt may not own today's agreement (the old implementation
+            # could change its root). Keep the paid receipt without a fake cancel action.
+            payment.tariff_snapshot = {
+                **snapshot,
+                "auto_renew": False,
+                "recurring_paid_without_agreement": True,
             }
         recurring.append(payment)
     return recurring
@@ -820,6 +839,8 @@ async def cancel_client_payment_subscription(
     from sqlalchemy.orm.attributes import flag_modified
 
     async with async_session() as session:
+        if not await lock_recurring_bot(session, bot_id):
+            return None
         payment = await session.scalar(
             select(ClientPayment)
             .where(
@@ -837,11 +858,6 @@ async def cancel_client_payment_subscription(
             and snapshot.get("paymentType") not in ("recurring", "subscription")
         ):
             return payment
-        snapshot["auto_renew"] = False
-        snapshot["auto_renew_cancelled_at"] = datetime.now(timezone.utc).isoformat()
-        payment.tariff_snapshot = snapshot
-        flag_modified(payment, "tariff_snapshot")
-
         from database.models import Subscription
 
         sub = await session.scalar(
@@ -850,12 +866,22 @@ async def cancel_client_payment_subscription(
                 Subscription.bot_id == bot_id,
                 Subscription.lead_id == lead_id,
                 Subscription.tariff_id == payment.tariff_id,
-                Subscription.status.in_(("active", "past_due", "failed")),
+                Subscription.initial_payment_id == payment.id,
             )
             .order_by(Subscription.created_at.desc())
             .with_for_update(of=Subscription)
         )
-        if sub:
+        if sub is None and await has_identity_contract(
+            session, bot_id=bot_id, lead_id=lead_id, tariff_id=payment.tariff_id,
+        ):
+            raise RecurringIdentityConflict(
+                "Эта покупка не управляет действующим автосписанием. Откройте актуальную подписку в /sub."
+            )
+        snapshot["auto_renew"] = False
+        snapshot["auto_renew_cancelled_at"] = datetime.now(timezone.utc).isoformat()
+        payment.tariff_snapshot = snapshot
+        flag_modified(payment, "tariff_snapshot")
+        if sub and sub.status in ("active", "past_due", "failed"):
             sub_snapshot = dict(sub.tariff_snapshot or {})
             sub_snapshot["auto_renew"] = False
             sub_snapshot["auto_renew_cancelled_at"] = snapshot["auto_renew_cancelled_at"]
@@ -885,6 +911,8 @@ async def resume_client_payment_subscription(
     from sqlalchemy.orm.attributes import flag_modified
 
     async with async_session() as session:
+        if not await lock_recurring_bot(session, bot_id):
+            return None
         payment = await session.scalar(
             select(ClientPayment)
             .where(
@@ -901,6 +929,10 @@ async def resume_client_payment_subscription(
             (snapshot.get("payment_type"), snapshot.get("paymentType"))
         ):
             raise ValueError("Возобновить можно только оплаченную подписку.")
+        if snapshot.get("duplicate_recurring_registration"):
+            raise RecurringIdentityConflict(
+                "Этот заказ оплачен без второго автопродления. Управляйте текущей подпиской в /sub."
+            )
         if snapshot.get("subscription_terminated_at") or snapshot.get("is_recurring_renewal") is True:
             raise ValueError("Подписка прекращена. Клиенту нужно оформить её заново.")
         from database.models import Subscription
@@ -911,15 +943,27 @@ async def resume_client_payment_subscription(
                 Subscription.bot_id == bot_id,
                 Subscription.lead_id == lead_id,
                 Subscription.tariff_id == payment.tariff_id,
+                Subscription.initial_payment_id == payment.id,
             )
             .order_by(Subscription.created_at.desc())
             .limit(1)
             .with_for_update(of=Subscription)
         )
-        if sub and sub.initial_payment_id != payment.id:
-            raise ValueError("Откройте последнюю подписку клиента на этот тариф.")
         if sub and sub.status == "terminated":
             raise ValueError("Подписка прекращена. Клиенту нужно оформить её заново.")
+        if await has_identity_contract(
+            session, bot_id=bot_id, lead_id=lead_id, tariff_id=payment.tariff_id,
+            exclude_id=sub.id if sub else None,
+        ):
+            raise RecurringIdentityConflict(RECURRING_CONFLICT)
+        if not sub and await session.scalar(
+            select(Subscription.id).where(
+                Subscription.bot_id == bot_id,
+                Subscription.lead_id == lead_id,
+                Subscription.tariff_id == payment.tariff_id,
+            ).limit(1)
+        ):
+            raise ValueError("Откройте актуальную подписку клиента на этот тариф.")
         if (
             sub and sub.provider_payment_method_id and sub.status in ("active", "past_due")
             and (sub.tariff_snapshot or {}).get("auto_renew", True) is not False

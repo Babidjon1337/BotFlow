@@ -6,7 +6,7 @@ from datetime import datetime, timezone, timedelta
 
 from sqlalchemy import and_, or_, select
 
-from database.models import ChatAccessGrant, async_session
+from database.models import ChatAccessGrant, ClientPayment, Lead, async_session
 
 
 def compute_recurring_period_delta(period: str | None) -> timedelta:
@@ -37,6 +37,30 @@ def compute_recurring_period_delta(period: str | None) -> timedelta:
         return timedelta(days=val * 365)
 
     return timedelta(days=30)
+
+
+async def has_other_paid_chat_access(session, grant, *, messenger_id: int, now: datetime) -> bool:
+    # Issued can mean a new paid period for someone who already joined via an older
+    # invitation. It protects existing membership, not proof of new admission.
+    other = await session.scalar(
+        select(ChatAccessGrant.id)
+        .join(Lead, and_(Lead.id == ChatAccessGrant.lead_id, Lead.bot_id == ChatAccessGrant.bot_id))
+        .join(ClientPayment, and_(
+            ClientPayment.id == ChatAccessGrant.client_payment_id,
+            ClientPayment.bot_id == ChatAccessGrant.bot_id,
+            ClientPayment.lead_id == ChatAccessGrant.lead_id,
+        ))
+        .where(
+            ChatAccessGrant.id != grant.id,
+            ChatAccessGrant.bot_id == grant.bot_id,
+            ChatAccessGrant.chat_id == grant.chat_id,
+            Lead.telegram_id == messenger_id,
+            ClientPayment.status == "succeeded",
+            ChatAccessGrant.status.in_(("active", "issued")),
+            or_(ChatAccessGrant.expires_at.is_(None), ChatAccessGrant.expires_at > now),
+        ).limit(1)
+    )
+    return other is not None
 
 
 async def get_chat_access_grant_for_payment(payment_id: uuid.UUID) -> ChatAccessGrant | None:

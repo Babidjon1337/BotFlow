@@ -3789,6 +3789,7 @@ async def submit_checkout_payment(payment_id: str, body: CheckoutPayRequest):
     import re
     from database.requests.client_payment_rq import get_client_payment
     from database.requests.user_rq import update_lead_email
+    from database.requests.recurring_identity_rq import RecurringIdentityConflict, ensure_recurring_purchase_available
     from services.payment_link import generate_payment_link, RecurringPaymentDisabledError
 
     clean_email = (body.email or "").strip().lower()
@@ -3838,6 +3839,10 @@ async def submit_checkout_payment(payment_id: str, body: CheckoutPayRequest):
             else None
         )
         if confirmation_url:
+            try:
+                await ensure_recurring_purchase_available(payment)
+            except RecurringIdentityConflict as exc:
+                raise HTTPException(status_code=409, detail=str(exc)) from exc
             return {"confirmation_url": confirmation_url}
         raise HTTPException(
             status_code=409,
@@ -3870,6 +3875,8 @@ async def submit_checkout_payment(payment_id: str, body: CheckoutPayRequest):
             installments=tariff.get("installments", False),
             customer_email=clean_email,
         )
+    except RecurringIdentityConflict as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     except RecurringPaymentDisabledError as exc:
         logger.warning(
             "Платёж %s отклонён: рекуррентные платежи не включены в магазине бота %s (%s)",
@@ -4530,8 +4537,12 @@ async def cancel_lead_subscription_endpoint(
     """Отмена автопродления подписки у клиента."""
     bot = await get_owned_bot(bot_id, request)
     from database.requests.client_payment_rq import cancel_client_payment_subscription
+    from database.requests.recurring_identity_rq import RecurringIdentityConflict
 
-    payment = await cancel_client_payment_subscription(payment_id, lead_id, bot.id)
+    try:
+        payment = await cancel_client_payment_subscription(payment_id, lead_id, bot.id)
+    except RecurringIdentityConflict as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     if not payment:
         raise HTTPException(status_code=404, detail="Платёж не найден")
 

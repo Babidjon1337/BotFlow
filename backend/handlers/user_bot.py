@@ -34,6 +34,7 @@ from services.funnel_message import send_funnel_node_message, to_telegram_html
 from services.manager_link import build_manager_deep_link
 from database.requests.client_payment_rq import create_client_payment
 from database.requests.client_payment_rq import get_client_payment, list_invoice_batch
+from database.requests.recurring_identity_rq import RecurringIdentityConflict, ensure_recurring_purchase_available
 from database.requests.chat_access_rq import activate_chat_access_grant, process_paid_chat_join_request
 from database.requests.connected_chat_rq import (
     upsert_connected_chat,
@@ -1024,6 +1025,11 @@ async def _send_tariff_invoice(
     )
     if (bot_config.payment_provider or "").lower() == "yookassa":
         from services.payment_link import get_checkout_page_url
+        try:
+            await ensure_recurring_purchase_available(client_payment)
+        except RecurringIdentityConflict as exc:
+            await callback.message.answer(str(exc))
+            return
         payment_url = get_checkout_page_url(client_payment.id)
     else:
         try:
@@ -1035,6 +1041,9 @@ async def _send_tariff_invoice(
                 client_payment=client_payment,
                 installments=tariff_snapshot.get("installments", False),
             )
+        except RecurringIdentityConflict as exc:
+            await callback.message.answer(str(exc))
+            return
         except RecurringPaymentDisabledError:
             error_text = (
                 "⚠️ Оплата по подписке временно недоступна для этого тарифа. "
@@ -1552,6 +1561,11 @@ async def process_manual_invoice_choice(callback: CallbackQuery):
         if (payment.provider or "").lower() == "yookassa":
             from services.payment_link import get_checkout_page_url
 
+            try:
+                await ensure_recurring_purchase_available(payment)
+            except RecurringIdentityConflict as exc:
+                await callback.message.answer(str(exc))
+                return
             url = get_checkout_page_url(payment.id)
         else:
             try:
@@ -1562,6 +1576,9 @@ async def process_manual_invoice_choice(callback: CallbackQuery):
                     callback.from_user.id,
                     client_payment=payment,
                 )
+            except RecurringIdentityConflict as exc:
+                await callback.message.answer(str(exc))
+                return
             except RecurringPaymentDisabledError:
                 await _remove_callback_message(callback)
                 await _send_payment_message(
@@ -1659,15 +1676,9 @@ async def _get_lead_active_subscription_cards(
         logger.debug("Не удалось получить подписки лида из БД: %s", e)
         all_subs = []
 
-    if fallback_payment is not None:
-        replaced = False
-        for i, p in enumerate(all_subs):
-            if str(getattr(p, "id", None)) == str(getattr(fallback_payment, "id", None)):
-                all_subs[i] = fallback_payment
-                replaced = True
-                break
-        if not replaced:
-            all_subs.insert(0, fallback_payment)
+    if fallback_payment is not None and not any(p.id == fallback_payment.id for p in all_subs):
+        # A fresh DB projection carries canonical recurring state; the raw callback receipt does not.
+        all_subs.insert(0, fallback_payment)
 
     if not all_subs:
         return []
@@ -1685,17 +1696,45 @@ async def _get_lead_active_subscription_cards(
 
     originals = [p for p in all_subs if not (p.tariff_snapshot or {}).get("is_recurring_renewal")]
     by_id = {str(p.id): p for p in originals}
-    latest_by_tariff = {}
+    latest_legacy_by_tariff = {}
+    agreements_by_tariff = {}
     for original in originals:
         key = charge_key(original)
-        if key[1]:
-            latest_by_tariff.setdefault(key, original)
+        state = original.tariff_snapshot or {}
+        if not key[1] or state.get("duplicate_recurring_registration") or state.get("recurring_paid_without_agreement"):
+            continue
+        if state.get("registered_subscription"):
+            agreements_by_tariff.setdefault(key, []).append(original)
+        else:
+            latest_legacy_by_tariff.setdefault(key, original)
 
     for p in all_subs:
-        if (p.tariff_snapshot or {}).get("subscription_terminated_at"):
+        snapshot = p.tariff_snapshot or {}
+        if snapshot.get("subscription_terminated_at"):
             continue
         key = charge_key(p)
-        if key[1] and key in seen_tariffs:
+        management_payment = p
+        if snapshot.get("is_recurring_renewal"):
+            initial_id = snapshot.get("initial_subscription_payment_id")
+            if initial_id:
+                management_payment = by_id.get(str(initial_id))
+            else:
+                agreements = agreements_by_tariff.get(key, [])
+                if len(agreements) > 1:
+                    # A historical receipt without a root cannot choose between two agreements.
+                    continue
+                management_payment = agreements[0] if agreements else latest_legacy_by_tariff.get(key)
+            if management_payment is None or charge_key(management_payment) != key:
+                continue
+        state = management_payment.tariff_snapshot or {}
+        paid_only = state.get("duplicate_recurring_registration") or state.get("recurring_paid_without_agreement")
+        if state.get("subscription_terminated_at") or (snapshot.get("is_recurring_renewal") and paid_only):
+            continue
+        if state.get("registered_subscription") or paid_only or not key[1]:
+            display_key = ("payment", management_payment.id)
+        else:
+            display_key = ("legacy", key)
+        if display_key in seen_tariffs:
             continue
 
         grant = None
@@ -1717,29 +1756,21 @@ async def _get_lead_active_subscription_cards(
             base_time = aware(p.paid_at or p.created_at) or now
             expires_at = base_time + delta
 
-        # If grant was revoked and expires_at is past now, skip
-        if grant and grant.status == "revoked" and expires_at <= now:
-            continue
-        if expires_at <= now and (not grant or grant.status != "active"):
+        # Expired access is not an active grant, but an enabled billing contract
+        # must remain visible so the buyer can turn it off.
+        if (
+            expires_at <= now
+            and (not grant or grant.status != "active")
+            and not state.get("registered_auto_renew")
+        ):
             continue
 
-        management_payment = p
-        snapshot = p.tariff_snapshot or {}
-        if snapshot.get("is_recurring_renewal"):
-            initial_id = snapshot.get("initial_subscription_payment_id")
-            management_payment = (
-                by_id.get(str(initial_id)) if initial_id else latest_by_tariff.get(key)
-            )
-            if management_payment is None or charge_key(management_payment) != key:
-                continue
-            if (management_payment.tariff_snapshot or {}).get("subscription_terminated_at"):
-                continue
+        if management_payment is not p:
             management_grant = await get_chat_access_grant_for_payment(management_payment.id)
             if management_grant and management_grant.expires_at:
                 expires_at = max(expires_at, aware(management_grant.expires_at))
                 grant = grant or management_grant
-        if key[1]:
-            seen_tariffs.add(key)
+        seen_tariffs.add(display_key)
         active_cards.append((management_payment, grant, expires_at))
 
     return active_cards
@@ -1793,13 +1824,20 @@ async def _render_lead_subscription_card(
     ) or "Тариф"
     amount = payment.amount
     now = datetime.now(timezone.utc)
-    date_str = expires_at.strftime("%d.%m.%Y %H:%M") if expires_at else "Бессрочно"
+    date_str = expires_at.astimezone(timezone.utc).strftime("%d.%m.%Y %H:%M UTC") if expires_at else "Бессрочно"
+    period_label = "Оплаченный период закончился" if expires_at and expires_at <= now else "Действует до"
     auto_renew = (
         payment.tariff_snapshot.get("auto_renew", True)
         if payment.tariff_snapshot
         else True
     )
+    snapshot = payment.tariff_snapshot or {}
     auto_renew_str = "✅ Включено" if auto_renew else "❌ Отключено"
+    paid_only = snapshot.get("duplicate_recurring_registration") or snapshot.get("recurring_paid_without_agreement")
+    if snapshot.get("recurring_identity_conflict"):
+        auto_renew_str = "⚠️ Несколько включённых автопродлений"
+    elif paid_only:
+        auto_renew_str = "Не подключено для этой покупки"
 
     # Only show page indicator if more than 1 subscription exists
     header = f"📄 <b>Подписка {page_idx + 1} из {total}</b>\n\n" if total > 1 else ""
@@ -1808,9 +1846,24 @@ async def _render_lead_subscription_card(
         f"{header}"
         f"📦 <b>Подписка: {escape(str(tariff_name))}</b>\n"
         f"💳 Стоимость: {f'{amount:,.0f} ₽'.replace(',', ' ')}\n"
-        f"📅 Действует до: {date_str}\n"
+        f"📅 {period_label}: {date_str}\n"
         f"🔄 Автопродление: {auto_renew_str}"
     )
+    if snapshot.get("recurring_identity_conflict"):
+        card_text += (
+            "\n\n<b>По этому тарифу осталось несколько автопродлений.</b> "
+            "Новые списания приостановлены, пока не останется одно. "
+            "Оплаченные периоды не изменились."
+        )
+    elif snapshot.get("duplicate_recurring_registration"):
+        card_text += "\n\nЭта покупка оплачена отдельно. Второе автопродление не подключалось."
+    elif snapshot.get("recurring_paid_without_agreement"):
+        card_text += "\n\nУ этой оплаты нет отдельного автопродления. Управление находится в актуальной карточке."
+    elif any((item.tariff_snapshot or {}).get("recurring_identity_conflict") for item, _, _ in cards):
+        card_text += (
+            "\n\nУ другого тарифа несколько автопродлений. "
+            "Новые списания по нему приостановлены. Проверьте остальные подписки."
+        )
     if notice:
         card_text += f"\n\n{notice}"
 
@@ -1824,14 +1877,14 @@ async def _render_lead_subscription_card(
                 callback_data=f"cancel_sub:{payment.id}{action_suffix}",
             )
         ])
-    elif not expires_at or expires_at > now:
+    elif not paid_only and (not expires_at or expires_at > now):
         keyboard_rows.append([
             InlineKeyboardButton(
                 text="🔄 Включить автосписание",
                 callback_data=f"resume_sub:{payment.id}{action_suffix}",
             )
         ])
-    elif payment.tariff_id:
+    elif not paid_only and payment.tariff_id:
         keyboard_rows.append([
             InlineKeyboardButton(
                 text="💳 Продлить подписку",
@@ -1970,11 +2023,15 @@ async def cb_cancel_subscription(callback: CallbackQuery):
 
     from database.requests.client_payment_rq import cancel_client_payment_subscription
 
-    updated_payment = await cancel_client_payment_subscription(
-        payment_id=payment_id_str,
-        lead_id=lead_id,
-        bot_id=bot_config.id,
-    )
+    try:
+        updated_payment = await cancel_client_payment_subscription(
+            payment_id=payment_id_str,
+            lead_id=lead_id,
+            bot_id=bot_config.id,
+        )
+    except RecurringIdentityConflict as exc:
+        await callback.answer(str(exc), show_alert=True)
+        return
     if not updated_payment:
         await callback.answer("Подписка не найдена.", show_alert=True)
         return

@@ -3,7 +3,7 @@
 from datetime import datetime, timezone
 from urllib.parse import urlsplit
 
-from sqlalchemy import or_, select
+from sqlalchemy import select
 
 from database.models import ChatAccessGrant, ClientPayment, Lead, async_session
 from database.requests.chat_access_rq import compute_recurring_period_delta
@@ -149,6 +149,8 @@ async def deliver_max_payment(payment):
 
 
 async def revoke_max_grant(grant):
+    from database.requests.chat_access_rq import has_other_paid_chat_access
+
     api = await max_client(grant.bot_id)
     async with async_session() as session:
         lead = await _lock_lead(session, grant.bot_id, grant.lead_id)
@@ -158,12 +160,7 @@ async def revoke_max_grant(grant):
             return False
         if current.status != "revoking" and (not current.expires_at or current.expires_at > now):
             return False
-        protected = await session.scalar(select(ChatAccessGrant.id).where(
-            ChatAccessGrant.bot_id == current.bot_id, ChatAccessGrant.lead_id == lead.id,
-            ChatAccessGrant.chat_id == current.chat_id, ChatAccessGrant.id != current.id,
-            ChatAccessGrant.status.in_(("active", "issued")),
-            or_(ChatAccessGrant.expires_at.is_(None), ChatAccessGrant.expires_at > now),
-        ).limit(1))
+        protected = await has_other_paid_chat_access(session, current, messenger_id=lead.telegram_id, now=now)
         removed = False
         chat = int(current.chat_id)
         if not protected and await api.is_member(chat, lead.telegram_id):

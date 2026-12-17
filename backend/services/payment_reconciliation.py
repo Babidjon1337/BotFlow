@@ -71,8 +71,6 @@ async def reconcile_yookassa_client_payment(
     if verified.customer_email and payment.lead_id:
         await update_lead_email(payment.lead_id, verified.customer_email)
 
-    await process_client_payment_fulfillment(payment.id, http_session)
-
     snapshot = payment.tariff_snapshot if isinstance(payment.tariff_snapshot, dict) else {}
     if snapshot.get("payment_type") == "recurring" or snapshot.get("paymentType") == "recurring":
         await create_subscription_from_payment(
@@ -83,4 +81,5 @@ async def reconcile_yookassa_client_payment(
             subscription_id=None,
         )
 
+    await process_client_payment_fulfillment(payment.id, http_session)
     return True

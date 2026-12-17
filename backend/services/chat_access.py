@@ -379,8 +379,8 @@ async def refresh_telegram_subscription_invites(bot, *, bot_id: int, user_id: in
 async def expire_telegram_chat_grant(bot, candidate) -> int | None:
     """Re-check expiration/overlapping access and only record completed revocation."""
     from aiogram.exceptions import TelegramBadRequest
-    from sqlalchemy import or_, select
     from database.models import ChatAccessGrant, ClientPayment, Lead, async_session
+    from database.requests.chat_access_rq import has_other_paid_chat_access
 
     async with async_session() as session:
         # Keep the same lock order as confirmation/renewal and paid admission.
@@ -392,16 +392,9 @@ async def expire_telegram_chat_grant(bot, candidate) -> int | None:
             return None
         if grant.status != "revoking" and (not grant.expires_at or grant.expires_at > now):
             return None
-        if not lead:
+        if not lead or lead.bot_id != grant.bot_id:
             raise ChatAccessError("Покупатель для отзыва доступа не найден.")
-        protected = await session.scalar(select(ChatAccessGrant.id).where(
-            ChatAccessGrant.id != grant.id,
-            ChatAccessGrant.bot_id == grant.bot_id,
-            ChatAccessGrant.lead_id == grant.lead_id,
-            ChatAccessGrant.chat_id == grant.chat_id,
-            ChatAccessGrant.status == "active",
-            or_(ChatAccessGrant.expires_at.is_(None), ChatAccessGrant.expires_at > now),
-        ).limit(1))
+        protected = await has_other_paid_chat_access(session, grant, messenger_id=lead.telegram_id, now=now)
         chat_id = int(grant.chat_id)
         invite_error = None
         try:

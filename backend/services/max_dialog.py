@@ -22,6 +22,7 @@ from database.requests.client_payment_rq import (
     resume_client_payment_subscription,
 )
 from database.requests.tariff_rq import list_tariffs_by_bot_id
+from database.requests.recurring_identity_rq import RECURRING_HOLD, RecurringIdentityConflict, ensure_recurring_purchase_available
 from database.requests.user_rq import create_reminder, get_lead
 from handlers.user_bot import (
     _get_lead_active_subscription_cards,
@@ -215,15 +216,24 @@ async def _show_subscriptions(send, bot_config, lead, action, *, max_user_id=Non
         snapshot = payment.tariff_snapshot or {}
         name = snapshot.get("name") or snapshot.get("title") or "Тариф"
         renew = snapshot.get("auto_renew", True)
-        rows = [[
-            _callback("Отключить автосписание", f"cancel_sub:{payment.id}")
-            if renew
-            else _callback("Включить автосписание", f"resume_sub:{payment.id}")
-        ]]
+        withheld = bool(snapshot.get("duplicate_recurring_registration"))
+        historical = bool(snapshot.get("recurring_paid_without_agreement"))
+        rows = []
+        if renew:
+            rows.append([_callback("Отключить автосписание", f"cancel_sub:{payment.id}")])
+        elif not (withheld or historical):
+            rows.append([_callback("Включить автосписание", f"resume_sub:{payment.id}")])
+        suffix = ""
+        if snapshot.get("recurring_identity_conflict"):
+            suffix = f"\n\n{RECURRING_HOLD}"
+        elif withheld:
+            suffix = "\n\nЭта покупка оплачена отдельно. Второе автопродление не подключалось."
+        elif historical:
+            suffix = "\n\nУ этой оплаты нет отдельного автопродления. Управление находится в актуальной карточке."
         await send(
             f"{name}\nСтоимость: {_price(payment.amount)}\n"
             f"Доступ до: {expires_at:%d.%m.%Y %H:%M} UTC\n"
-            f"Автопродление {'включено' if renew else 'отключено'}.",
+            f"Автопродление {'включено' if renew else 'отключено'}.{suffix}",
             rows,
         )
 
@@ -343,6 +353,8 @@ async def _send_payment(send, bot_config, lead, payment, http_session):
         return
 
     try:
+        if provider == "yookassa":
+            await ensure_recurring_purchase_available(payment)
         payment_url = (
             get_checkout_page_url(payment.id)
             if provider == "yookassa"
@@ -355,6 +367,9 @@ async def _send_payment(send, bot_config, lead, payment, http_session):
                 installments=payment.tariff_snapshot.get("installments", False),
             )
         )
+    except RecurringIdentityConflict as exc:
+        await send(str(exc), [[_callback("Мои подписки", "my_subscriptions")]])
+        return
     except RecurringPaymentDisabledError:
         await send("Оплата по подписке временно недоступна.")
         return
