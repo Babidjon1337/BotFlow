@@ -1637,8 +1637,10 @@ async def return_to_manual_invoice_choices(callback: CallbackQuery):
 
 async def _get_lead_active_subscription_cards(
     bot_config,
-    lead,
+    lead=None,
     fallback_payment=None,
+    *,
+    telegram_id: int | None = None,
 ) -> list[tuple[Any, Any, datetime | None]]:
     now = datetime.now(timezone.utc)
     from database.requests.client_payment_rq import get_lead_subscriptions
@@ -1649,7 +1651,10 @@ async def _get_lead_active_subscription_cards(
 
     all_subs = []
     try:
-        all_subs = await get_lead_subscriptions(bot_config.id, lead.id) or []
+        if telegram_id is not None:
+            all_subs = await get_lead_subscriptions(bot_config.id, telegram_id=telegram_id) or []
+        else:
+            all_subs = await get_lead_subscriptions(bot_config.id, lead.id) or []
     except Exception as e:
         logger.debug("Не удалось получить подписки лида из БД: %s", e)
         all_subs = []
@@ -1669,19 +1674,28 @@ async def _get_lead_active_subscription_cards(
 
     active_cards = []
     seen_tariffs = set()
+
+    def charge_key(payment):
+        snapshot = payment.tariff_snapshot or {}
+        tariff_id = payment.tariff_id or snapshot.get("id")
+        return (getattr(payment, "lead_id", None), tariff_id)
+
+    def aware(value):
+        return value.replace(tzinfo=timezone.utc) if value and value.tzinfo is None else value
+
     originals = [p for p in all_subs if not (p.tariff_snapshot or {}).get("is_recurring_renewal")]
     by_id = {str(p.id): p for p in originals}
     latest_by_tariff = {}
     for original in originals:
-        key = original.tariff_id or (original.tariff_snapshot or {}).get("id")
-        if key:
+        key = charge_key(original)
+        if key[1]:
             latest_by_tariff.setdefault(key, original)
 
     for p in all_subs:
         if (p.tariff_snapshot or {}).get("subscription_terminated_at"):
             continue
-        tariff_id = p.tariff_id or (p.tariff_snapshot.get("id") if p.tariff_snapshot else None)
-        if tariff_id and tariff_id in seen_tariffs:
+        key = charge_key(p)
+        if key[1] and key in seen_tariffs:
             continue
 
         grant = None
@@ -1698,9 +1712,9 @@ async def _get_lead_active_subscription_cards(
         ) if p.tariff_snapshot else None
         delta = compute_recurring_period_delta(period)
 
-        expires_at = grant.expires_at if (grant and grant.expires_at) else None
+        expires_at = aware(grant.expires_at) if grant else None
         if not expires_at:
-            base_time = p.paid_at or p.created_at or now
+            base_time = aware(p.paid_at or p.created_at) or now
             expires_at = base_time + delta
 
         # If grant was revoked and expires_at is past now, skip
@@ -1709,22 +1723,23 @@ async def _get_lead_active_subscription_cards(
         if expires_at <= now and (not grant or grant.status != "active"):
             continue
 
-        if tariff_id:
-            seen_tariffs.add(tariff_id)
-
         management_payment = p
         snapshot = p.tariff_snapshot or {}
         if snapshot.get("is_recurring_renewal"):
-            management_payment = (by_id.get(str(snapshot.get("initial_subscription_payment_id")))
-                                  or latest_by_tariff.get(tariff_id))
-            if management_payment is None:
+            initial_id = snapshot.get("initial_subscription_payment_id")
+            management_payment = (
+                by_id.get(str(initial_id)) if initial_id else latest_by_tariff.get(key)
+            )
+            if management_payment is None or charge_key(management_payment) != key:
                 continue
             if (management_payment.tariff_snapshot or {}).get("subscription_terminated_at"):
                 continue
             management_grant = await get_chat_access_grant_for_payment(management_payment.id)
             if management_grant and management_grant.expires_at:
-                expires_at = max(expires_at, management_grant.expires_at)
+                expires_at = max(expires_at, aware(management_grant.expires_at))
                 grant = grant or management_grant
+        if key[1]:
+            seen_tariffs.add(key)
         active_cards.append((management_payment, grant, expires_at))
 
     return active_cards
@@ -1733,17 +1748,19 @@ async def _get_lead_active_subscription_cards(
 async def _render_lead_subscription_card(
     *,
     bot_config,
-    lead,
+    lead=None,
     page_idx: int = 0,
     notice: str | None = None,
     cards: list | None = None,
     fallback_payment=None,
+    telegram_id: int | None = None,
 ) -> tuple[str, InlineKeyboardMarkup | None]:
     if cards is None:
         cards = await _get_lead_active_subscription_cards(
             bot_config,
             lead,
             fallback_payment=fallback_payment,
+            telegram_id=telegram_id,
         )
 
     if not cards:
@@ -1826,15 +1843,15 @@ async def _render_lead_subscription_card(
     return card_text, reply_markup
 
 
-async def _send_lead_subscription_cards(
+async def _send_telegram_subscription_cards(
     *,
     bot_config,
-    lead,
+    telegram_id: int,
     send_message_fn,
 ):
     card_text, reply_markup = await _render_lead_subscription_card(
         bot_config=bot_config,
-        lead=lead,
+        telegram_id=telegram_id,
         page_idx=0,
     )
     if reply_markup is not None:
@@ -1849,14 +1866,13 @@ async def cmd_subscriptions(message: Message):
     bot_config = await get_bot_by_tg_id(message.bot.id)
     if not bot_config:
         return
-    lead = await get_lead(bot_config.id, message.from_user.id)
-    if not lead:
-        await message.answer("У вас нет активных подписок в этом боте.")
+    if not message.from_user or message.chat.type != "private":
+        await message.answer("Посмотреть подписки можно в личном чате с ботом.")
         return
 
-    await _send_lead_subscription_cards(
+    await _send_telegram_subscription_cards(
         bot_config=bot_config,
-        lead=lead,
+        telegram_id=message.from_user.id,
         send_message_fn=message.answer,
     )
 
@@ -1868,14 +1884,12 @@ async def cb_subscriptions(callback: CallbackQuery):
     bot_config = await get_bot_by_tg_id(callback.bot.id)
     if not bot_config:
         return
-    lead = await get_lead(bot_config.id, callback.from_user.id)
-    if not lead:
-        await callback.message.answer("У вас нет активных подписок в этом боте.")
+    if not callback.message or callback.message.chat.type != "private":
         return
 
-    await _send_lead_subscription_cards(
+    await _send_telegram_subscription_cards(
         bot_config=bot_config,
-        lead=lead,
+        telegram_id=callback.from_user.id,
         send_message_fn=callback.message.answer,
     )
 
@@ -1887,8 +1901,7 @@ async def cb_subscription_page(callback: CallbackQuery):
     bot_config = await get_bot_by_tg_id(callback.bot.id)
     if not bot_config:
         return
-    lead = await get_lead(bot_config.id, callback.from_user.id)
-    if not lead:
+    if not callback.message or callback.message.chat.type != "private":
         return
 
     try:
@@ -1898,7 +1911,7 @@ async def cb_subscription_page(callback: CallbackQuery):
 
     card_text, reply_markup = await _render_lead_subscription_card(
         bot_config=bot_config,
-        lead=lead,
+        telegram_id=callback.from_user.id,
         page_idx=page_idx,
     )
     try:
@@ -1928,8 +1941,15 @@ async def cb_cancel_subscription(callback: CallbackQuery):
         await callback.answer("Бот не найден.", show_alert=True)
         return
 
-    lead = await get_lead(bot_config.id, callback.from_user.id)
-    if not lead:
+    from database.requests.client_payment_rq import get_telegram_subscription_payment_lead_id
+
+    if not callback.message or callback.message.chat.type != "private":
+        await callback.answer("Откройте личный чат с ботом.", show_alert=True)
+        return
+    lead_id = await get_telegram_subscription_payment_lead_id(
+        payment_id_str, bot_id=bot_config.id, telegram_id=callback.from_user.id,
+    )
+    if lead_id is None:
         await callback.answer("Подписка не найдена.", show_alert=True)
         return
 
@@ -1937,7 +1957,7 @@ async def cb_cancel_subscription(callback: CallbackQuery):
 
     updated_payment = await cancel_client_payment_subscription(
         payment_id=payment_id_str,
-        lead_id=lead.id,
+        lead_id=lead_id,
         bot_id=bot_config.id,
     )
     if not updated_payment:
@@ -1948,7 +1968,7 @@ async def cb_cancel_subscription(callback: CallbackQuery):
 
     card_text, reply_markup = await _render_lead_subscription_card(
         bot_config=bot_config,
-        lead=lead,
+        telegram_id=callback.from_user.id,
         page_idx=page_idx,
         notice=notice,
         fallback_payment=updated_payment,
@@ -1973,8 +1993,15 @@ async def cb_resume_subscription(callback: CallbackQuery):
         await callback.answer("Бот не найден.", show_alert=True)
         return
 
-    lead = await get_lead(bot_config.id, callback.from_user.id)
-    if not lead:
+    from database.requests.client_payment_rq import get_telegram_subscription_payment_lead_id
+
+    if not callback.message or callback.message.chat.type != "private":
+        await callback.answer("Откройте личный чат с ботом.", show_alert=True)
+        return
+    lead_id = await get_telegram_subscription_payment_lead_id(
+        payment_id_str, bot_id=bot_config.id, telegram_id=callback.from_user.id,
+    )
+    if lead_id is None:
         await callback.answer("Подписка не найдена.", show_alert=True)
         return
 
@@ -1983,7 +2010,7 @@ async def cb_resume_subscription(callback: CallbackQuery):
     try:
         updated_payment = await resume_client_payment_subscription(
             payment_id=payment_id_str,
-            lead_id=lead.id,
+            lead_id=lead_id,
             bot_id=bot_config.id,
         )
     except ValueError as exc:
@@ -1997,7 +2024,7 @@ async def cb_resume_subscription(callback: CallbackQuery):
 
     card_text, reply_markup = await _render_lead_subscription_card(
         bot_config=bot_config,
-        lead=lead,
+        telegram_id=callback.from_user.id,
         page_idx=page_idx,
         notice=notice,
         fallback_payment=updated_payment,

@@ -573,10 +573,23 @@ async def get_due_yookassa_payment_reconciliation_ids(
         return payment_ids
 
 
-async def get_lead_subscriptions(bot_id: int, lead_id: int) -> list[ClientPayment]:
+async def get_lead_subscriptions(
+    bot_id: int, lead_id: int | None = None, *, telegram_id: int | None = None,
+) -> list[ClientPayment]:
     """Return recurring receipts with the actual Subscription state on the original."""
     from database.models import Subscription
 
+    if (lead_id is None) == (telegram_id is None):
+        raise ValueError("Provide exactly one subscription owner selector")
+    # CRM resets archive leads and allow a fresh funnel entry. Paid history
+    # still belongs to the same Telegram account in this bot.
+    owned_leads = select(Lead.id).where(
+        Lead.bot_id == bot_id,
+        Lead.telegram_id == telegram_id,
+    ) if telegram_id is not None else select(Lead.id).where(
+        Lead.bot_id == bot_id,
+        Lead.id == lead_id,
+    )
     async with async_session() as session:
         rows = list(
             (
@@ -584,7 +597,7 @@ async def get_lead_subscriptions(bot_id: int, lead_id: int) -> list[ClientPaymen
                     select(ClientPayment)
                     .where(
                         ClientPayment.bot_id == bot_id,
-                        ClientPayment.lead_id == lead_id,
+                        ClientPayment.lead_id.in_(owned_leads),
                         ClientPayment.status == "succeeded",
                     )
                     .order_by(ClientPayment.created_at.desc())
@@ -595,7 +608,7 @@ async def get_lead_subscriptions(bot_id: int, lead_id: int) -> list[ClientPaymen
             payment_id: (status, snapshot)
             for payment_id, status, snapshot in (await session.execute(
                 select(Subscription.initial_payment_id, Subscription.status, Subscription.tariff_snapshot)
-                .where(Subscription.bot_id == bot_id, Subscription.lead_id == lead_id)
+                .where(Subscription.bot_id == bot_id, Subscription.lead_id.in_(owned_leads))
                 .order_by(Subscription.created_at.asc())
             )).all()
         }
@@ -611,11 +624,48 @@ async def get_lead_subscriptions(bot_id: int, lead_id: int) -> list[ClientPaymen
             # Rows are detached. This is the display projection, not a DB write.
             payment.tariff_snapshot = {
                 **snapshot,
+                **({"subscription_terminated_at": True} if status == "terminated" else {}),
                 "auto_renew": status in ("active", "past_due")
                               and (state_snapshot or {}).get("auto_renew", True) is True,
             }
         recurring.append(payment)
     return recurring
+
+
+async def get_telegram_subscription_payment_lead_id(
+    payment_id: uuid.UUID | str, *, bot_id: int, telegram_id: int,
+) -> int | None:
+    """Resolve the original paid subscription owner, including archived leads."""
+    try:
+        normalized_id = uuid.UUID(str(payment_id))
+    except (ValueError, TypeError):
+        return None
+
+    async with async_session() as session:
+        row = (await session.execute(
+            select(ClientPayment.lead_id, ClientPayment.tariff_snapshot)
+            .join(Lead, Lead.id == ClientPayment.lead_id)
+            .where(
+                ClientPayment.id == normalized_id,
+                ClientPayment.bot_id == bot_id,
+                ClientPayment.status == "succeeded",
+                Lead.bot_id == bot_id,
+                Lead.telegram_id == telegram_id,
+            )
+        )).one_or_none()
+    if row is None:
+        return None
+    lead_id, snapshot = row
+    if (
+        not isinstance(snapshot, dict)
+        or not {"recurring", "subscription"}.intersection(
+            (snapshot.get("payment_type"), snapshot.get("paymentType"))
+        )
+        or snapshot.get("is_recurring_renewal")
+        or snapshot.get("subscription_terminated_at")
+    ):
+        return None
+    return lead_id
 
 
 async def cancel_client_payment_subscription(
