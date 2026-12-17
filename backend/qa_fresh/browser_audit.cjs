@@ -3,15 +3,22 @@
 const path=require('node:path');
 const fs=require('node:fs');
 const assert=require('node:assert/strict');
-const {chromium,webkit}=require(process.argv[2] || 'playwright');
+const {chromium,webkit,devices}=require(process.argv[2] || 'playwright');
 const root=path.resolve('dist');
 const engine=process.env.QA_BROWSER==='webkit'?webkit:chromium;
-const sizes=process.env.QA_BROWSER==='webkit'?[[390,844,'max']]:[
+const shellMode=process.env.QA_SHELL_MODE;
+const shots=process.env.QA_SHELL_SHOTS;
+if(shots)fs.mkdirSync(shots,{recursive:true});
+const allSizes=shellMode?[[320,568,'max'],[390,844,'telegram'],[430,932,'max'],[1440,900,'telegram']]:process.env.QA_BROWSER==='webkit'?[[390,844,'max']]:[
   [320,568,'max'],[390,844,'telegram'],[768,1024,'max'],[1440,900,'telegram'],
 ];
+const sizes=process.env.QA_ONLY_WIDTH?allSizes.filter(([width])=>String(width)===process.env.QA_ONLY_WIDTH):allSizes;
+assert.ok(sizes.length,'No QA viewport selected');
 const buyer={telegram_id:62014, first_name:'QA', subscription_status:'none',is_admin:true,billing_enabled:false};
 const active={id:1001,displayName:'Fixture existing',platform:'telegram',username:'fixture_bot',status:'active',
               mediaSyncDone:true,usersCount:2,sales:1,revenue:590,hasPaymentCredentials:false};
+const second={...active,id:1010,displayName:'Fixture draft',platform:'max',status:'inactive',
+              username:null,mediaSyncDone:false,usersCount:0};
 const type={'.html':'text/html','.js':'application/javascript','.css':'text/css',
             '.svg':'image/svg+xml','.png':'image/png','.jpg':'image/jpeg','.webp':'image/webp'};
 const submenu={
@@ -25,26 +32,42 @@ const submenu={
 const browser=await engine.launch({headless:true,timeout:8500,executablePath:process.env.QA_BROWSER_EXECUTABLE||undefined});
 try {
   for(const [width,height,platform] of sizes){
-    const page=await browser.newPage({viewport:{width,height},reducedMotion:'reduce',serviceWorkers:'block'});
+    const mobile=width<768, safeTop=mobile&&shellMode?56:0;
+    const page=await browser.newPage({
+      ...(mobile&&shellMode?devices['iPhone 13']:{}),
+      viewport:{width,height},deviceScaleFactor:1,reducedMotion:'reduce',serviceWorkers:'block',
+    });
     page.platform=platform;
     page.setDefaultTimeout(5200);
     const errors=[], endpoints=new Set();
-    const bots=[{...active}];
+    const bots=[{...active},...(shellMode?[{...second}]:[])];
     let made=0;
     page.on('pageerror',e=>errors.push(e.message));
-    await page.addInitScript(()=>{
+    await page.addInitScript(({mobile,safeTop,height})=>{
+      const nativeBack=new Set();
       localStorage.setItem('bot_father_theme','dark');
       window.Telegram={WebApp:{
-        platform:'ios',initData:'offline-only',initDataUnsafe:{user:{id:62014,first_name:'QA'}},
+        platform:mobile?'ios':'tdesktop',viewportHeight:height,contentSafeAreaInset:{top:safeTop,bottom:safeTop?20:0,left:0,right:0},initData:'offline-only',initDataUnsafe:{user:{id:62014,first_name:'QA'}},
         expand(){},ready(){},openLink(){},openTelegramLink(){},
-        BackButton:{show(){},hide(){},onClick(){},offClick(){}}, HapticFeedback:{notificationOccurred(){}},
+        BackButton:{show(){},hide(){},onClick(cb){nativeBack.add(cb);},offClick(cb){nativeBack.delete(cb);}},
+        fixtureNativeBack(){for(const cb of [...nativeBack])cb();}, HapticFeedback:{notificationOccurred(){}},
       }};
-    });
+    },{mobile,safeTop,height});
     await page.route('**/*',async r=>{
       const req=r.request(),url=new URL(req.url()),p=url.pathname,m=req.method();
       if(url.hostname!=='127.0.0.1')return r.abort();
       const ok=(obj)=>r.fulfill({status:200,json:obj});
       if(p.startsWith('/api/')) endpoints.add(m+' '+p.replace(/\d+/g,':id'));
+      if(p==='/api/checkout/mobile-fixture'){
+        return ok({payment_id:'mobile-fixture',bot_name:'Fixture existing',bot_username:'fixture_bot',
+          platform:'telegram',tariff_name:'Тестовый тариф',tariff_description_html:'Только тестовая покупка',
+          price:590,old_price:0,is_subscription:true,has_media:false,payment_provider:'yookassa',
+          status:'pending',offer_url:'https://example.invalid/fixture-offer'});
+      }
+      if(p==='/api/checkout/mobile-fixture/pay'){
+        assert.equal(req.postDataJSON().email,'buyer@example.invalid');
+        return ok({status:'already_paid'});
+      }
       if(p==='/api/auth') return ok({status:'ok',user:buyer,bots});
       if(p==='/api/bots'){
         if(m==='GET') return ok({bots});
@@ -78,6 +101,7 @@ try {
       if(p==='/api/events')return r.fulfill({status:200,body:'',contentType:'text/event-stream'});
       if(p.startsWith('/api/'))return ok({});
       const f=path.resolve(root,'.'+(p==='/'?'/index.html':decodeURIComponent(p)));
+      if(p==='/checkout/mobile-fixture')return r.fulfill({path:path.join(root,'index.html'),contentType:'text/html'});
       if(!f.startsWith(root+path.sep)||!fs.existsSync(f))return r.abort();
       return r.fulfill({path:f,contentType:type[path.extname(f)]});
     });
@@ -85,8 +109,172 @@ try {
     try {
       await page.goto('http://127.0.0.1/');
       const visibleText=label=>page.getByText(label,{exact:true}).filter({visible:true}).first();
+      if(shellMode){
+        const open=page.getByRole('button',{name:'Открыть бота',exact:true}).first();
+        const botNav=page.getByRole('navigation',{name:'Разделы бота'});
+        const contents=page.locator('main[data-app-scroll-container]');
+        const back=page.getByRole('button',{name:'К списку ботов'});
+        const switcher=page.getByRole('button',{name:'Выбрать другого бота'});
+        const section=name=>botNav.getByRole('button',{name,exact:true});
+        const settled=()=>page.waitForFunction(()=>{
+          const screen=document.querySelector('main[data-app-scroll-container] > div');
+          return !!screen&&getComputedStyle(screen).opacity==='1';
+        });
+        const list=()=>page.getByRole('heading',{name:'Мои боты',exact:true}).waitFor();
+        const snap=label=>shots?page.screenshot({path:path.join(shots,width+'-'+label+'.png'),animations:'disabled'}):Promise.resolve();
+        const activeFullyVisible=async name=>{
+          const selected=section(name);
+          assert.equal(await selected.getAttribute('aria-current'),'page');
+          await page.waitForFunction(label=>{
+            const nav=document.querySelector('nav[aria-label="Разделы бота"]');
+            const b=[...nav.querySelectorAll('button')].find(x=>x.textContent.trim()===label);
+            const nr=nav.getBoundingClientRect(), br=b.getBoundingClientRect();
+            return br.left>=nr.left-1&&br.right<=nr.right+1;
+          },name);
+        };
+        await open.click();
+        await section('Обзор').waitFor();
+        await contents.getByRole('heading',{name:'Обзор бота',exact:true}).waitFor();
+        await settled();
+        await page.evaluate(()=>document.fonts.ready);
+        await snap('overview');
+        const metrics=await page.evaluate(()=>{
+          const nav=document.querySelector('nav[aria-label="Разделы бота"]');
+          const main=document.querySelector('main[data-app-scroll-container]');
+          const header=main.parentElement.querySelector(':scope > header');
+          const heading=main.querySelector('h1,h2,h3');
+          const box=e=>e.getBoundingClientRect();
+          return {safeTop:+getComputedStyle(header).paddingTop.slice(0,-2),header:Math.round(box(header).height),
+            tabs:Math.round(box(nav).height),contentTop:Math.round(box(main).top),firstHeading:Math.round(box(heading).top),
+            scrollWidth:nav.scrollWidth,clientWidth:nav.clientWidth,
+            minTab:Math.min(...[...nav.querySelectorAll('button')].map(e=>box(e).height))};
+        });
+        console.log('SHELL '+width+' '+JSON.stringify(metrics));
+        if(shellMode==='before'){
+          await back.click();
+          await list();
+          await page.getByRole('button',{name:'Создать бота'}).first().click();
+          const type=page.getByRole('dialog',{name:/Создайте основу|Создать бота/});
+          await type.waitFor();
+          await page.waitForFunction(()=>getComputedStyle(document.querySelector('[role=dialog]')).opacity==='1');
+          const bb=await type.boundingBox();
+          console.log('SHEET '+width+' '+JSON.stringify({height:Math.round(bb.height),top:Math.round(bb.y)}));
+          await snap('create');
+          continue;
+        }
+        assert.equal(metrics.safeTop,safeTop);
+        assert.ok(metrics.contentTop<=(mobile?152:105));
+        if(mobile){
+          assert.ok(metrics.minTab>=44);
+          for(const b of [back,switcher]){
+            const bb=await b.boundingBox();
+            assert.ok(bb.height>=44&&bb.width>=44);
+          }
+          assert.ok(metrics.clientWidth<metrics.scrollWidth);
+          await page.waitForFunction(()=>document.querySelector('nav[aria-label="Разделы бота"]').parentElement.dataset.canScrollEnd==='true');
+          const nextTabPeeks=await botNav.evaluate(nav=>{
+            const edge=nav.getBoundingClientRect().right;
+            return [...nav.querySelectorAll('button')].some(b=>{
+              const rect=b.getBoundingClientRect();
+              return rect.left<=edge-8 && rect.right>edge;
+            });
+          });
+          assert.ok(nextTabPeeks,'Part of the next tab should hint at a swipe');
+          if(process.env.QA_BROWSER!=='webkit'){
+            const cdp=await page.context().newCDPSession(page);
+            const {x,y,width:navWidth,height:navHeight}=await botNav.boundingBox();
+            const start=Math.floor(x+navWidth*0.76), cy=Math.floor(y+navHeight/2);
+            await cdp.send('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[{x:start,y:cy}]});
+            for(let step=1;step<=5;step++){
+              await cdp.send('Input.dispatchTouchEvent',{type:'touchMove',touchPoints:[{x:start-step*36,y:cy}]});
+            }
+            await cdp.send('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]});
+            await page.waitForFunction(()=>document.querySelector('nav[aria-label="Разделы бота"]').scrollLeft>40);
+            await cdp.detach();
+          }
+        }
+        // This fixture opens installed bot, not the wizard-created draft below.
+        for(const name of ['Интеграции','Сценарий','Тарифы','Аудитория','Рассылки','Обзор']){
+          await section(name).click();
+          await activeFullyVisible(name);
+          if(name==='Интеграции'){
+            await contents.getByRole('heading',{name:'Интеграции',exact:true}).waitFor();
+          }else if(submenu[name]){
+            await submenu[name](page).waitFor();
+          }else{
+            await contents.getByRole('heading',{name:'Обзор бота',exact:true}).waitFor();
+          }
+          await check(name);
+          if(name==='Рассылки'){
+            await page.getByText('Создайте первую рассылку, чтобы отправить сообщение подписчикам.',{exact:true}).waitFor();
+            await settled();
+            await snap('broadcasts');
+          }
+        }
+        await section('Обзор').focus();
+        for(const name of ['Интеграции','Сценарий','Тарифы','Аудитория','Рассылки']){
+          await page.keyboard.press('Tab');
+          assert.ok(await section(name).evaluate(e=>e===document.activeElement&&e.matches(':focus-visible')));
+        }
+        await page.keyboard.press('Enter');
+        await activeFullyVisible('Рассылки');
+        await switcher.click();
+        await page.getByRole('dialog',{name:'Выбор бота'}).getByRole('button',{name:/Fixture draft/}).first().click();
+        await page.getByRole('button',{name:'Выбрать другого бота'}).getByText('Fixture draft',{exact:true}).waitFor();
+        await section('Обзор').click();
+        await activeFullyVisible('Обзор');
+        await check('switch bot');
+        await page.evaluate(()=>window.Telegram.WebApp.fixtureNativeBack());
+        await list();
+        await open.click();
+        await back.click();
+        await list();
+      }
       await page.getByRole('button',{name:'Создать бота'}).first().click();
       const modal=page.getByRole('dialog'),submit=modal.getByRole('button',{name:'Создать черновик'});
+      if(shellMode){
+        await modal.waitFor();
+        await page.waitForFunction(()=>getComputedStyle(document.querySelector('[role=dialog]')).opacity==='1');
+        const bb=await modal.boundingBox();
+        console.log('SHEET '+width+' '+JSON.stringify({height:Math.round(bb.height),top:Math.round(bb.y)}));
+        if(shots)await page.screenshot({path:path.join(shots,width+'-create.png'),animations:'disabled'});
+        if(mobile){
+          assert.ok(bb.height<=height-80&&bb.y>=safeTop);
+          const lowerCard=await modal.getByText('В закрытые каналы — вручную.',{exact:true}).boundingBox();
+          const footerBefore=await modal.locator('footer').boundingBox();
+          assert.ok(lowerCard.y+lowerCard.height<=footerBefore.y,'MAX limitations must be visible before keyboard opens');
+          const input=modal.getByRole('textbox',{name:'Название бота'});
+          await input.focus();
+          await page.evaluate(()=>{
+            const vv=window.visualViewport;
+            Object.defineProperties(vv,{
+              height:{value:300,configurable:true},
+              offsetTop:{value:22,configurable:true},
+            });
+            vv.dispatchEvent(new Event('resize'));
+          });
+          await page.waitForFunction(()=>document.querySelector('[role=dialog]').getBoundingClientRect().bottom<=323);
+          const submitInViewport=await submit.boundingBox();
+          assert.ok(submitInViewport.height>=44&&submitInViewport.y+submitInViewport.height<=302);
+          const overflow=await modal.locator('form > div').first().evaluate(e=>e.scrollHeight>e.clientHeight);
+          assert.ok(overflow);
+          // Both the input and the lower platform control remain reachable with the keyboard open.
+          await input.fill('Fixture new');
+          await modal.getByRole('radio',{name:platform==='max'?'MAX':'Telegram',exact:true}).focus();
+          await page.keyboard.press('Space');
+          assert.ok(await submit.isEnabled());
+          await page.evaluate(()=>{
+            const vv=window.visualViewport;
+            delete vv.height;
+            delete vv.offsetTop;
+            vv.dispatchEvent(new Event('resize'));
+          });
+          // Continue the normal create flow from a fresh closed form.
+          await page.keyboard.press('Escape');
+          await modal.waitFor({state:'hidden'});
+          await page.getByRole('button',{name:'Создать бота'}).first().click();
+        }
+      }
       assert.ok(await submit.isDisabled());
       await modal.locator('input[name=displayName]').fill('Fixture new');
       assert.ok(await submit.isDisabled());
@@ -123,6 +311,19 @@ try {
       await account('Админка').click();
       await page.getByRole('navigation',{name:'Разделы администрирования'}).waitFor();
       await check('admin');
+      if(shellMode){
+        await page.goto('http://127.0.0.1/checkout/mobile-fixture');
+        await page.getByRole('heading',{name:'Тестовый тариф',exact:true}).waitFor();
+        const pay=page.getByRole('button',{name:/оплатить/i});
+        assert.ok(await pay.isDisabled());
+        await page.getByPlaceholder('name@example.com').fill('buyer@example.invalid');
+        assert.ok(await pay.isDisabled());
+        await page.getByRole('checkbox').check();
+        await check('checkout');
+        await pay.click();
+        await page.getByRole('heading',{name:'Счёт успешно оплачен!'}).waitFor();
+        assert.equal(await page.getByRole('link',{name:'Вернуться в бота'}).getAttribute('href'),'https://t.me/fixture_bot');
+      }
       assert.deepEqual(errors,[]);
       console.log(width+': '+platform+' / '+[...endpoints].join(', '));
     } catch(e) {

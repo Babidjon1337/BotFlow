@@ -822,7 +822,7 @@ function BroadcastsTabContent({
               <Megaphone className="mx-auto size-8 text-fg-tertiary opacity-60 mb-2" />
               <p className="font-semibold text-sm text-foreground">История рассылок пуста</p>
               <p className="mt-1 text-xs text-fg-secondary">
-                Заполните форму слева и отправьте первое сообщение подписчикам.
+                Создайте первую рассылку, чтобы отправить сообщение подписчикам.
               </p>
             </div>
           ) : (
