@@ -353,6 +353,16 @@ async def max_payment_webhook(provider: str, max_bot_config_id: int, request: Re
     return await _process_payment_webhook(provider, request, max_bot_config_id=max_bot_config_id)
 
 
+async def _read_yookassa_notification(request: Request) -> dict:
+    try:
+        payload = await request.json()
+    except (ValueError, UnicodeError) as exc:
+        raise HTTPException(400, "Некорректное уведомление YooKassa.") from exc
+    if not isinstance(payload, dict) or not isinstance(payload.get("object"), dict):
+        raise HTTPException(400, "Некорректное уведомление YooKassa.")
+    return payload
+
+
 async def _process_payment_webhook(
     provider: str,
     request: Request,
@@ -365,7 +375,7 @@ async def _process_payment_webhook(
         raw_body = None
         raw_data = None
         if normalized_provider == "yookassa":
-            data = await request.json()
+            data = await _read_yookassa_notification(request)
         elif normalized_provider == "prodamus":
             content_type = request.headers.get("content-type", "")
             raw_body = await request.body()
@@ -584,7 +594,7 @@ async def _process_payment_webhook(
 async def saas_yookassa_webhook(request: Request):
     """Apply BotFlow purchases only after YooKassa server verification."""
     try:
-        payload = await request.json()
+        payload = await _read_yookassa_notification(request)
         was_applied, user = await verify_billing_notification(payload)
     except BillingProviderUnavailable as exc:
         logger.warning("Верификация SaaS-платежа временно недоступна: %s", exc)
