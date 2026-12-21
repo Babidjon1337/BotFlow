@@ -145,7 +145,7 @@ def _legal_rows(bot_config, funnel):
     ]
 
 
-def _welcome_rows(start_node, checkout):
+def _welcome_rows(start_node, checkout, *, show_subscriptions=False):
     mode = getattr(checkout, "payment_mode", "auto")
     old_button = getattr(start_node, "button", None)
     manager_url = _http_url(getattr(checkout, "manager_url", None))
@@ -157,7 +157,21 @@ def _welcome_rows(start_node, checkout):
         rows = [[_callback(_get_node_button_text(start_node, "Выбрать тариф"), "tariffs")]]
         if mode == "hybrid" and manager_url:
             rows.append([_link(getattr(start_node, "button_text2", None) or "Связаться с менеджером", manager_url)])
-    return rows + [[_callback("Мои подписки", "my_subscriptions")]]
+    if show_subscriptions:
+        rows.append([_callback("Мои подписки", "my_subscriptions")])
+    return rows
+
+
+async def _has_subscription_view(bot_config, max_user_id):
+    """Use the same bot-scoped paid history as /sub, including archived leads."""
+    try:
+        if await _get_lead_active_subscription_cards(bot_config, telegram_id=max_user_id):
+            return True
+        return await get_unlinked_messenger_renewal(bot_config.id, max_user_id) is not None
+    except Exception:
+        # A failed history lookup must not stop the buyer opening the offer.
+        logger.warning("Не удалось проверить подписки для приветствия MAX-бота %s", bot_config.id, exc_info=True)
+        return False
 
 
 async def _show_subscriptions(send, bot_config, lead, action, *, max_user_id=None):
@@ -523,7 +537,11 @@ async def handle_update(bot_config, update, http_session):
     if action in {"start", "agree"}:
         await send(
             _node_text(start_node) or "Добро пожаловать!",
-            _welcome_rows(start_node, checkout),
+            _welcome_rows(
+                start_node,
+                checkout,
+                show_subscriptions=await _has_subscription_view(bot_config, user["user_id"]),
+            ),
             photo_node=start_node,
         )
         if start_node and raw_funnel:
