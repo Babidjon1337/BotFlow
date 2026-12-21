@@ -31,7 +31,7 @@ from loggers import logger
 # ⚡️ Подключаем наш сервис оплат
 from services.payment_link import generate_payment_link, RecurringPaymentDisabledError
 from services.funnel_message import send_funnel_node_message, to_telegram_html
-from services.manager_link import build_manager_deep_link
+from services.manager_link import build_manager_deep_link, extract_telegram_username
 from database.requests.client_payment_rq import create_client_payment
 from database.requests.client_payment_rq import get_client_payment, list_invoice_batch
 from database.requests.recurring_identity_rq import RecurringIdentityConflict, ensure_recurring_purchase_available
