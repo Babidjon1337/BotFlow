@@ -81,8 +81,9 @@ async def test_start_then_followup_reuse_without_owner_messages(qa,monkeypatch,k
     want(await put(qa,bid,"audio","follow1"),415)
     want(await put(qa,bid,kind,"tariff:new"),415)
     assert uploads==tickets==[kind,kind] and not sends and first["id"]!=second["id"]
-    async with qa.db() as s:
+    async with qa.db.begin() as s:
         cfg=await s.get(BotConfig,bid)
+        cfg.status="active"  # runtime only handles a published bot, not an editor draft
         for n in cfg.funnel_schema["nodes"]:
             assert n["mediaFileId"].startswith("max:") and n["mediaAssets"][0]["fileName"]==MEDIA[kind][0]
     await max_dialog.handle_update(cfg,{"update_type":"bot_started","user":{"user_id":2222}},None)
