@@ -315,7 +315,7 @@ async def _show_tariff(send, checkout, tariff):
         elif mode != "hybrid":
             text += "\n\nСвязь с менеджером временно недоступна."
     rows.append([_callback("К тарифам", "tariffs")])
-    await send(text, rows, photo_node=checkout)
+    await send(text, rows, photo_node=tariff if tariff.media_assets else checkout)
 
 
 async def _create_invoice(send, bot_config, lead, tariff, origin, http_session):

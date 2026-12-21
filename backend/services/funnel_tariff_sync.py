@@ -130,7 +130,7 @@ def hydrate_funnel_tariffs(
     return schema
 
 
-async def sync_tariff_to_funnel(bot_id: int, tariff: Tariff) -> bool:
+async def sync_tariff_to_funnel(bot_id: int, tariff: Tariff, *, replace_offer_media: bool = False) -> bool:
     """Synchronize an updated or created tariff into the bot's funnel_schema in PostgreSQL."""
     async with async_session() as session:
         bot = await session.get(BotConfig, bot_id)
@@ -164,6 +164,11 @@ async def sync_tariff_to_funnel(bot_id: int, tariff: Tariff) -> bool:
                         continue
                     else:
                         merged = {**item, **_extract_tariff_dict(tariff)}
+                        if replace_offer_media:
+                            # Explicit Save (including clearing the last photo) replaces legacy aliases.
+                            for key in ("mediaFileId", "media_file_id", "mediaAssetId", "media_asset_id",
+                                        "mediaType", "media_type"):
+                                merged.pop(key, None)
                         new_list.append(merged)
                         changed = True
                 else:

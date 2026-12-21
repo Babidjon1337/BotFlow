@@ -622,29 +622,8 @@ async def on_owner_media_message(message: Message):
         **({"thumbnailFileId": thumbnail_file_id} if thumbnail_file_id else {}),
     }
 
-    if session.node_id.startswith("payment:tariff:") or session.node_id.startswith("tariff:"):
-        tariff_id = session.node_id.removeprefix("payment:tariff:").removeprefix("tariff:")
-        payment_node = next((n for n in nodes if isinstance(n, dict) and n.get("id") == "payment"), None)
-        if payment_node and isinstance(payment_node.get("tariffs"), list):
-            for t in payment_node["tariffs"]:
-                if isinstance(t, dict) and str(t.get("id")) == tariff_id:
-                    t["mediaFileId"] = telegram_file_id
-                    t["mediaAssetId"] = str(asset.id)
-                    t["mediaType"] = media_type
-                    t_assets = list(t.get("mediaAssets") or [])
-                    t_assets.append(asset_dict)
-                    t["mediaAssets"] = t_assets[-10:]
-                    break
-        try:
-            from database.requests.tariff_rq import get_tariff_by_id, update_tariff
-            db_tariff = await get_tariff_by_id(tariff_id)
-            if db_tariff:
-                tar_assets = list(getattr(db_tariff, "media_assets", []) or [])
-                tar_assets.append(asset_dict)
-                await update_tariff(db_tariff.id, media_assets=tar_assets[-10:])
-        except Exception as e:
-            logger.debug("Не удалось обновить медиа тарифа в БД: %s", e)
-    else:
+    # A tariff upload only stages an asset; the editor applies it upon Save.
+    if not session.node_id.startswith(("payment:tariff:", "tariff:")):
         target_node = next((n for n in nodes if isinstance(n, dict) and n.get("id") == session.node_id), None)
         if target_node:
             current_assets = list(target_node.get("mediaAssets") or [])
@@ -655,8 +634,8 @@ async def on_owner_media_message(message: Message):
             target_node["mediaAssetId"] = str(asset.id)
             target_node["mediaType"] = media_type
 
-    schema["nodes"] = nodes
-    await update_bot_funnel(bot_config.id, schema, bot_config.funnel_complete)
+        schema["nodes"] = nodes
+        await update_bot_funnel(bot_config.id, schema, bot_config.funnel_complete)
 
     session.media_assets.append(asset_dict)
     session.user_media_message_ids.append(message.message_id)

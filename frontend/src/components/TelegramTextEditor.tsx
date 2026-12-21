@@ -286,6 +286,8 @@ export interface TelegramTextEditorProps {
   attachment?: ReactNode;
   toolbarAccessory?: ReactNode;
   mediaHint?: string;
+  maxPhotosOnly?: boolean;
+  mediaButtonLabel?: string;
   maxCharacters?: number;
   className?: string;
   minHeight?: string;
@@ -309,6 +311,8 @@ export const TelegramTextEditor = ({
   attachment,
   toolbarAccessory,
   mediaHint,
+  maxPhotosOnly = false,
+  mediaButtonLabel,
   maxCharacters,
   className = "",
   minHeight = "min-h-[88px]",
@@ -482,7 +486,7 @@ export const TelegramTextEditor = ({
       (async () => {
         try {
           for (const mediaFile of mediaFiles) {
-            if (mediaFile.size > 50 * 1024 * 1024) {
+            if (!maxPhotosOnly && mediaFile.size > 50 * 1024 * 1024) {
               if (onUploadLargeMedia) {
                 onUploadLargeMedia(mediaFile);
               } else {
@@ -554,7 +558,7 @@ export const TelegramTextEditor = ({
       setIsUploading(true);
       try {
         for (const mediaFile of files) {
-          if (mediaFile.size > 50 * 1024 * 1024) {
+          if (!maxPhotosOnly && mediaFile.size > 50 * 1024 * 1024) {
             if (onUploadLargeMedia) {
               onUploadLargeMedia(mediaFile);
             } else {
@@ -883,7 +887,8 @@ export const TelegramTextEditor = ({
       : [];
 
   const hasAnyMedia = hasMedia || allAssets.length > 0 || Boolean(attachment);
-  const effectiveLimit = hasAnyMedia ? 1024 : (maxCharacters || 4096);
+  const offerDescription = mediaButtonLabel != null;
+  const effectiveLimit = offerDescription ? (maxCharacters || 3000) : hasAnyMedia ? 1024 : (maxCharacters || 4096);
   const charCount = getPlainTextLength(value);
   const isOverLimit = charCount > effectiveLimit;
   const isEmpty = !value || charCount === 0;
@@ -906,7 +911,7 @@ export const TelegramTextEditor = ({
     setIsUploading(true);
     try {
       for (const selectedFile of selectedFiles) {
-        if (selectedFile.size > 50 * 1024 * 1024) {
+        if (!maxPhotosOnly && selectedFile.size > 50 * 1024 * 1024) {
           if (onUploadLargeMedia) {
             onUploadLargeMedia(selectedFile);
           } else {
@@ -955,7 +960,7 @@ export const TelegramTextEditor = ({
         ref={fileInputRef}
         type="file"
         multiple
-        accept={ALLOWED_MEDIA_ACCEPT}
+        accept={maxPhotosOnly ? "image/jpeg,image/png" : ALLOWED_MEDIA_ACCEPT}
         className="sr-only"
         onChange={handleFileChange}
       />
@@ -1048,8 +1053,8 @@ export const TelegramTextEditor = ({
                 onMouseDown={keepEditorSelection}
                 onClick={() => fileInputRef.current?.click()}
                 disabled={isUploading}
-                title="Добавить фото, видео или документ (или вставьте из буфера Ctrl+V)"
-                aria-label="Добавить медиафайл"
+                title={mediaButtonLabel || "Добавить фото, видео или документ (или вставьте из буфера Ctrl+V)"}
+                aria-label={mediaButtonLabel || "Добавить медиафайл"}
                 className="flex size-16 cursor-pointer flex-col items-center justify-center gap-0.5 rounded-xl border border-dashed border-[var(--color-border-strong)] text-[var(--color-foreground-tertiary)] transition-colors hover:border-[var(--color-primary)] hover:text-[var(--color-primary)] disabled:opacity-50 shrink-0"
               >
                 {isUploading ? (
@@ -1060,7 +1065,7 @@ export const TelegramTextEditor = ({
                 ) : (
                   <ImagePlus className="size-5" aria-hidden />
                 )}
-                <span className="text-[10px] font-semibold">{isUploading ? "…" : "+ медиа"}</span>
+                <span className="text-[10px] font-semibold">{isUploading ? "…" : mediaButtonLabel || "+ медиа"}</span>
               </button>
             )}
           </div>
@@ -1252,7 +1257,7 @@ export const TelegramTextEditor = ({
                 : "text-[var(--color-foreground-tertiary)]"
             }`}
             title={
-              hasAnyMedia
+              offerDescription ? `Лимит описания: ${effectiveLimit} символов` : hasAnyMedia
                 ? `Лимит Telegram с медиа: 1 024 символа (сейчас ${charCount})`
                 : `Лимит Telegram без медиа: 4 096 символов (сейчас ${charCount})`
             }
@@ -1268,7 +1273,7 @@ export const TelegramTextEditor = ({
       {isOverLimit && (
         <div className="border-t border-red-500/20 bg-red-500/10 px-3 py-1.5 text-[11px] font-medium text-red-500 flex items-center justify-between shrink-0">
           <span>
-            {hasAnyMedia
+            {offerDescription ? `Лимит описания: ${effectiveLimit} символов` : hasAnyMedia
               ? `Лимит подписи к медиа в Telegram — 1 024 символа (сейчас ${charCount})`
               : `Лимит сообщения в Telegram — 4 096 символов (сейчас ${charCount})`}
           </span>
