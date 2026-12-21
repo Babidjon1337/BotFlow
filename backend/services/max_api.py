@@ -128,7 +128,7 @@ class MaxAPI:
         format: str | None = None,
         image_tokens: list[str] | None = None,
     ) -> dict[str, Any]:
-        body: dict[str, Any] = {"text": text}
+        body: dict[str, Any] = {} if not text and image_tokens else {"text": text}
         if format is not None:
             body["format"] = format
         attachments = [

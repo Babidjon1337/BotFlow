@@ -21,6 +21,7 @@ from config import PROXY_URL
 from database.models import BotConfig
 from database.requests.bot_rq import get_bot_by_id
 from database.requests.broadcast_rq import (
+    defer_max_attachment,
     finalize_broadcast,
     get_broadcast,
     get_broadcast_media,
@@ -101,43 +102,17 @@ async def _deliver_media_then_text(
             if len(media_assets) == 1:
                 asset = media_assets[0]
                 if asset.media_type == "video":
-                    await bot.send_video(chat_id=telegram_id, video=asset.telegram_file_id)
+                    await bot.send_video(chat_id=telegram_id, video=asset.telegram_file_id, reply_markup=keyboard if not text else None)
                 else:
-                    await bot.send_photo(chat_id=telegram_id, photo=asset.telegram_file_id)
+                    await bot.send_photo(chat_id=telegram_id, photo=asset.telegram_file_id, reply_markup=keyboard if not text else None)
             else:
-                # aiogram принимает file_id строкой как InputMedia-источник.
-                try:
-                    media_group = [
-                        InputMediaVideo(media=a.telegram_file_id, supports_streaming=True)
-                        if a.media_type == "video"
-                        else InputMediaPhoto(media=a.telegram_file_id)
-                        for a in media_assets
-                    ]
-                    await bot.send_media_group(chat_id=telegram_id, media=media_group)
-                except Exception as album_err:
-                    logger.warning(
-                        "send_media_group в рассылке не удался (%s), отправляем раздельно...",
-                        album_err,
-                    )
-                    for a in media_assets:
-                        try:
-                            if a.media_type == "video":
-                                await bot.send_video(
-                                    chat_id=telegram_id,
-                                    video=a.telegram_file_id,
-                                    supports_streaming=True,
-                                )
-                            else:
-                                await bot.send_photo(
-                                    chat_id=telegram_id,
-                                    photo=a.telegram_file_id,
-                                )
-                        except Exception as single_err:
-                            logger.error(
-                                "Ошибка отправки медиа %s в рассылке: %s",
-                                a.telegram_file_id,
-                                single_err,
-                            )
+                media_group = [
+                    InputMediaVideo(media=a.telegram_file_id, supports_streaming=True)
+                    if a.media_type == "video" else InputMediaPhoto(media=a.telegram_file_id)
+                    for a in media_assets
+                ]
+                # Unknown transport outcomes are not grounds for replaying an album.
+                await bot.send_media_group(chat_id=telegram_id, media=media_group)
             break
         except TelegramRetryAfter as exc:
             flood_waits += 1
@@ -145,8 +120,8 @@ async def _deliver_media_then_text(
                 raise
             await asyncio.sleep(exc.retry_after + 1)
 
-    if text:
-        await _deliver_one(bot, telegram_id, text, keyboard)
+    if text or (len(media_assets) > 1 and keyboard):
+        await _deliver_one(bot, telegram_id, text or "Выберите действие:", keyboard)
 
 
 def _tariff_button_label(tariff: dict) -> str:
@@ -250,6 +225,7 @@ async def _send_pending_chunk(
     chunk: list,
     media_assets: list | None = None,
     keyboard: InlineKeyboardMarkup | None = None,
+    media_error: str | None = None,
 ) -> bool:
     media_assets = media_assets or []
     sent_batch: list[int] = []
@@ -264,11 +240,15 @@ async def _send_pending_chunk(
             await mark_recipients_batch_failed(failed_batch, broadcast_id)
             failed_batch = []
 
-    from services.max_api import MaxAPI
+    from services.max_api import MaxAPI, MaxAPIError
     for recipient in chunk:
         try:
+            if media_error:
+                raise ValueError(media_error)
             if isinstance(bot, MaxAPI):
-                await bot.send_message(recipient.telegram_id, text, buttons=keyboard)
+                from services.max_dialog import send_max_media
+                await send_max_media(bot, recipient.telegram_id, text, keyboard,
+                                     [a.telegram_file_id[4:] for a in media_assets])
             elif media_assets:
                 await _deliver_media_then_text(
                     bot, recipient.telegram_id, media_assets, text, keyboard=keyboard
@@ -276,6 +256,13 @@ async def _send_pending_chunk(
             else:
                 await _deliver_one(bot, recipient.telegram_id, text, keyboard=keyboard)
             sent_batch.append(recipient.id)
+        except MaxAPIError as exc:
+            if exc.code == "attachment.not.ready" and media_assets:
+                # The provider explicitly rejected this send. Persist prior deliveries first.
+                await _flush_batches()
+                if await defer_max_attachment(broadcast_id):
+                    return False
+            failed_batch.append((recipient.id, "MAX не подтвердил доставку"))
         except TelegramRetryAfter as exc:
             # Persistent flood limit on this bot: flush what's sent, keep remaining pending, and stop
             await _flush_batches()
@@ -286,12 +273,13 @@ async def _send_pending_chunk(
             )
             return False
         except Exception as exc:  # один получатель не должен остановить рассылку
-            failed_batch.append((recipient.id, _friendly_error(exc)))
+            reason = "MAX не подтвердил доставку" if isinstance(bot, MaxAPI) else _friendly_error(exc)
+            failed_batch.append((recipient.id, media_error or reason))
             logger.info(
                 "Рассылка %s: получатель %s не доставлен: %s",
                 broadcast_id,
                 recipient.telegram_id,
-                exc,
+                media_error or reason,
             )
 
         if len(sent_batch) + len(failed_batch) >= 20:
@@ -340,7 +328,6 @@ async def run_broadcast_sending(broadcast_id: UUID, bot_session: AiohttpSession 
         bot = await max_client(bot_config.id)
         text = _max_broadcast_text(broadcast)
         keyboard = _max_broadcast_keyboard(broadcast, bot_config)
-        media_assets = []
     else:
         token = crypto.decrypt(bot_config.bot_token_enc)
         bot = Bot(
@@ -352,7 +339,13 @@ async def run_broadcast_sending(broadcast_id: UUID, bot_session: AiohttpSession 
         # Санитизируем до недопустимых Telegram-тегов и отправляем одним текстом.
         text = to_telegram_html(broadcast.text)
         keyboard = await _broadcast_keyboard(broadcast, bot_config)
-        media_assets = await get_broadcast_media(broadcast)
+    media_error = None
+    try:
+        media_assets = await get_broadcast_media(broadcast, "max" if is_max else "telegram")
+    except ValueError:
+        # Never deliver text masquerading as a successful photo broadcast.
+        media_assets = []
+        media_error = "Медиа рассылки недоступно для выбранного бота"
     try:
         while True:
             chunk = await get_pending_recipients(broadcast_id, BROADCAST_CHUNK_SIZE)
@@ -365,9 +358,10 @@ async def run_broadcast_sending(broadcast_id: UUID, bot_session: AiohttpSession 
                 chunk,
                 media_assets=media_assets,
                 keyboard=keyboard,
+                media_error=media_error,
             )
             if not chunk_ok:
-                logger.info("Рассылка %s временно приостановлена из-за flood limit", broadcast_id)
+                logger.info("Рассылка %s временно приостановлена", broadcast_id)
                 break
     finally:
         final_status = await finalize_broadcast(broadcast_id)

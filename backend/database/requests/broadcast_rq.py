@@ -127,6 +127,18 @@ def normalize_scheduled_at(scheduled_at: Optional[datetime]) -> Optional[datetim
     return scheduled_at
 
 
+def _broadcast_media_query(bot_id, platform, ids):
+    # Both creation and delivery enforce bot, purpose and provider namespace.
+    query = select(MediaAsset).where(
+        MediaAsset.bot_id == bot_id, MediaAsset.node_id == "broadcast", MediaAsset.id.in_(ids)
+    )
+    if platform == "max":
+        return query.where(MediaAsset.media_type == "photo", MediaAsset.telegram_file_id.like("max:_%"),
+                           MediaAsset.mime_type.in_(("image/jpeg", "image/png")))
+    return query.where(MediaAsset.media_type.in_(("photo", "video")),
+                       ~MediaAsset.telegram_file_id.like("max:%"))
+
+
 async def create_broadcast(
     bot_id: int,
     text: str,
@@ -169,8 +181,8 @@ async def create_broadcast(
         if bot is None:
             raise ValueError("Бот не найден")
         platform = "max" if bot.platform == "max" else "telegram"
-        if platform == "max" and asset_ids:
-            raise ValueError("Рассылки MAX пока поддерживают только текст и кнопки")
+        if platform == "max" and len(cleaned) > 4000:
+            raise ValueError("Текст сообщения MAX должен быть не длиннее 4000 символов")
         leads_query = select(Lead).where(
             Lead.bot_id == bot_id, Lead.is_archived.is_(False)
         )
@@ -185,13 +197,10 @@ async def create_broadcast(
         if asset_uuids:
             found = (
                 await session.scalars(
-                    select(MediaAsset.id).where(
-                        MediaAsset.bot_id == bot_id,
-                        MediaAsset.id.in_(asset_uuids),
-                    )
+                    _broadcast_media_query(bot_id, platform, asset_uuids)
                 )
             ).all()
-            if len(found) != len(set(asset_ids)):
+            if {a.id for a in found} != set(asset_uuids) or len(asset_uuids) != len(set(asset_uuids)):
                 raise ValueError("Некоторые медиафайлы не найдены")
 
         broadcast = Broadcast(
@@ -460,17 +469,38 @@ async def finalize_broadcast(broadcast_id: UUID) -> str:
         return final_status
 
 
-async def get_broadcast_media(broadcast: Broadcast) -> list[MediaAsset]:
+async def defer_max_attachment(broadcast_id) -> bool:
+    """Reschedule the same snapshot with increasing delays, never replay a sent recipient."""
+    now = datetime.now(timezone.utc)
+    async with async_session() as session:
+        row = await session.get(Broadcast, broadcast_id, with_for_update=True)
+        if not row or row.status != "sending" or not row.started_at:
+            return False
+        elapsed = (now - row.started_at).total_seconds()
+        if elapsed > 600:
+            return False
+        delay = 30 if elapsed < 30 else 60 if elapsed < 150 else 120
+        row.status = "scheduled"
+        row.scheduled_at = now + timedelta(seconds=delay)
+        row.claimed_at = None
+        row.last_error = "MAX обрабатывает вложение"
+        await session.commit()
+        return True
+
+
+async def get_broadcast_media(broadcast: Broadcast, platform: str | None = None) -> list[MediaAsset]:
     """Медиа рассылки в порядке добавления (фото/видео с Telegram file_id)."""
     ordered_ids = [UUID(str(a)) for a in (broadcast.media_asset_ids or [])]
     if not ordered_ids:
         return []
     async with async_session() as session:
         items = await session.scalars(
-            select(MediaAsset).where(MediaAsset.id.in_(ordered_ids))
+            _broadcast_media_query(broadcast.bot_id, platform or broadcast.platform, ordered_ids)
         )
         by_id = {item.id: item for item in items}
-        return [by_id[i] for i in ordered_ids if i in by_id]
+        if set(ordered_ids) != set(by_id) or len(ordered_ids) != len(by_id):
+            raise ValueError("Медиа рассылки недоступно для выбранного бота")
+        return [by_id[i] for i in ordered_ids]
 
 
 async def requeue_failed_recipients(broadcast_id: UUID) -> int:

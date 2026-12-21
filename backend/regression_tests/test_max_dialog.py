@@ -146,6 +146,8 @@ async def test_upload_from_editor_stores_only_max_token(max_dialog_context, monk
     monkeypatch.setattr(api_router, "update_bot_funnel", save_funnel)
     monkeypatch.setattr(media_rq, "create_media_asset", save_asset)
     monkeypatch.setattr(max_access, "max_client", AsyncMock(return_value=SimpleNamespace(upload_image=upload)))
+    from database.requests import max_bot_rq
+    monkeypatch.setattr(max_bot_rq, "get_max_bot_connection", AsyncMock(return_value=SimpleNamespace(max_bot_id=11)))
     raw = b"\x89PNG\r\n\x1a\n" + b"image body"
 
     result = await api_router.upload_bot_media(

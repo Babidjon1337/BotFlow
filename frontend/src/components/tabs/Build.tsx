@@ -1169,7 +1169,8 @@ export const Build = ({ onNavigateToCreateTariff }: BuildProps = {}) => {
                         mediaAssetId={block.mediaAssetId}
                         mediaType={block.mediaType}
                         mediaAssets={block.mediaAssets ?? []}
-                        onUploadMedia={appState.activeBot?.platform === "max" ? undefined : (file) => handleMediaUpload(block.id, file)}
+                        mediaHint={appState.activeBot?.platform === "max" ? "Только фото JPG и PNG, до 10 МБ на файл" : undefined}
+                        onUploadMedia={(file) => handleMediaUpload(block.id, file)}
                         onUploadLargeMedia={appState.activeBot?.platform === "max" ? undefined : (file) => handleLargeFileDetected(block.id, file)}
                         onRemoveMedia={(assetId) => removeMedia(block.id, assetId)}
                         onReorderMedia={(newAssets) => handleReorderMedia(block.id, newAssets)}

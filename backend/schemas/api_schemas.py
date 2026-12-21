@@ -428,7 +428,8 @@ class AudienceListResponse(BaseModel):
 
 
 class BroadcastCreateRequest(BaseModel):
-    text: str = Field(..., min_length=1, max_length=4096)
+    # The service rejects an empty message unless it contains verified media.
+    text: str = Field(..., max_length=4096)
     audience: AudienceFilter = "all"
     # None — отправить сразу; дата в будущем — отложенная отправка
     scheduled_at: Optional[datetime] = Field(None, alias="scheduledAt")

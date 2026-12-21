@@ -258,23 +258,40 @@ async def _verify_delivery(bot_config, snapshot, http_session=None):
     await verify_groups(bot_config, chat_ids, http_session)
 
 
-async def _max_photo_tokens(bot_id, node):
-    """Resolve MAX-only references from media assets owned by this BotFlow bot."""
+async def _max_photo_tokens(bot_id, node, *, strict=False):
+    """Resolve local, bot-owned UUIDs only. A scheduled photo must not disappear silently."""
     from database.requests.media_rq import get_bot_media_asset
 
+    def field(obj, snake, camel):
+        return obj.get(camel, obj.get(snake)) if isinstance(obj, dict) else getattr(obj, snake, None)
+
     tokens = []
-    for media in list(getattr(node, "media_assets", None) or [])[:10]:
-        ref = getattr(media, "media_file_id", None)
-        if not isinstance(ref, str) or not ref.startswith("max:"):
-            continue
-        try:
-            asset_id = UUID(ref.removeprefix("max:"))
-        except ValueError:
-            continue
-        asset = await get_bot_media_asset(bot_id, asset_id)
-        if asset and asset.media_type == "photo" and asset.telegram_file_id.startswith("max:"):
-            tokens.append(asset.telegram_file_id.removeprefix("max:"))
+    items = list(field(node, "media_assets", "mediaAssets") or [])
+    if not items and field(node, "media_file_id", "mediaFileId"):
+        items = [node]
+    for media in items[:10]:
+        ref = field(media, "media_file_id", "mediaFileId")
+        local_id = field(media, "media_asset_id", "mediaAssetId")
+        if isinstance(ref, str) and ref.startswith("max:"):
+            try:
+                asset_id = UUID(ref[4:])
+            except ValueError:
+                asset_id = None
+            if asset_id and (not local_id or str(local_id) == str(asset_id)):
+                asset = await get_bot_media_asset(bot_id, asset_id)
+                if asset and asset.media_type == "photo" and asset.telegram_file_id.startswith("max:") and asset.telegram_file_id[4:]:
+                    tokens.append(asset.telegram_file_id[4:])
+                    continue
+        if strict:
+            raise ValueError("Фото MAX не найдено у выбранного бота")
     return tokens
+
+
+async def send_max_media(api, user_id, text, buttons, tokens):
+    """One attempt. Only the durable caller may reschedule a confirmed rejection."""
+    if not tokens:
+        return await api.send_message(user_id, text, buttons=buttons)
+    return await api.send_message(user_id, text, buttons=buttons, image_tokens=tokens)
 
 
 async def _show_tariff(send, checkout, tariff):

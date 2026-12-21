@@ -80,7 +80,7 @@ class _FakeSession:
 
 
 @pytest.mark.anyio
-async def test_max_broadcast_persists_platform_and_rejects_unsupported_media(monkeypatch):
+async def test_max_broadcast_persists_platform_and_rejects_unknown_media(monkeypatch):
     from uuid import uuid4
 
     session = _FakeSession()
@@ -89,5 +89,5 @@ async def test_max_broadcast_persists_platform_and_rejects_unsupported_media(mon
     assert created.platform == "max"
     assert created.total_recipients == 1
     assert len(session.recipients) == 1
-    with pytest.raises(ValueError, match="только текст и кнопки"):
+    with pytest.raises(ValueError, match="не найдены"):
         await broadcast_rq.create_broadcast(7, "hello", "all", media_asset_ids=[str(uuid4())])

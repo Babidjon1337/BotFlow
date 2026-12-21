@@ -2844,9 +2844,18 @@ async def upload_bot_media(
 
     if not is_broadcast_media and target_node is None and target_tariff_id is None:
         raise HTTPException(status_code=404, detail="Блок воронки не найден")
-    if is_max and (node_id not in {"start", "node_start", "payment"} or media_type != "photo"):
+    if is_max and (
+        media_type != "photo" or not (
+            is_broadcast_media or (
+                isinstance(target_node, dict) and (
+                    node_id in {"start", "node_start", "payment"}
+                    or target_node.get("kind") in {"message", "reminder"}
+                )
+            )
+        )
+    ):
         raise HTTPException(
-            status_code=415, detail="MAX: можно загрузить фото в приветствие или блок оплаты."
+            status_code=415, detail="MAX: для этого сообщения выберите фото JPG или PNG."
         )
     payload = await file.read((10 if is_max else 50) * 1024 * 1024 + 1)
     if is_max and (not payload or len(payload) > 10 * 1024 * 1024):
@@ -2862,6 +2871,9 @@ async def upload_bot_media(
     from database.requests.media_rq import create_media_asset
 
     if is_max:
+        if is_broadcast_media:
+            _, asset, ref = await _store_max_photo(bot, node_id, payload, file)
+            return {"id": str(asset.id), "nodeId": node_id, "mediaType": "photo", "fileId": ref}
         return await _save_max_funnel_photo(bot, node_id, payload, file)
 
     telegram_bot = Bot(
@@ -3126,6 +3138,7 @@ async def upload_bot_media(
 
 async def _store_max_photo(bot, node_id, payload, file, *, validate_current=None):
     from database.requests.media_rq import create_media_asset
+    from database.requests.max_bot_rq import get_max_bot_connection
     from services.max_access import max_client
     from services.max_api import MaxAPIError
 
@@ -3137,13 +3150,18 @@ async def _store_max_photo(bot, node_id, payload, file, *, validate_current=None
 
     else:
         raise HTTPException(status_code=415, detail="MAX: выберите фото JPG или PNG.")
+    connection = await get_max_bot_connection(bot.id)
+    if connection is None:
+        raise HTTPException(409, "Подключите бота MAX в разделе «Интеграции».")
     try:
         api = await max_client(bot.id)
         token = await api.upload_image(payload, f"photo.{suffix}", mime)
     except (ValueError, MaxAPIError, httpx.HTTPError):
         raise HTTPException(status_code=502, detail="MAX не принял фото. Попробуйте ещё раз.") from None
     current = await get_bot_by_id(bot.id)
-    if not current or current.platform != "max" or not current.media_sync_done:
+    after = await get_max_bot_connection(bot.id)
+    if (not current or current.platform != "max" or not current.media_sync_done
+            or after is None or after.max_bot_id != connection.max_bot_id):
         raise HTTPException(status_code=409, detail="Подключение MAX изменилось.")
     if validate_current is not None:
         validate_current(current)

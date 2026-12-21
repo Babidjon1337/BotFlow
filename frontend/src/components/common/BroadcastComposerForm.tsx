@@ -1,5 +1,5 @@
-import { useAppState } from '../../providers/AppStateProvider';
-import { useCallback, useState, useEffect } from 'react';
+import type { BotPlatform } from '../../types';
+import { useCallback, useState, useEffect, useRef } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
 import {
   CalendarClock,
@@ -44,6 +44,7 @@ export type PendingMedia = {
 
 interface BroadcastComposerFormProps {
   botId: string;
+  platform: BotPlatform;
   counts: AudienceSummary | null;
   /** null — отправлена сразу, ISO-строка — запланирована на это время. */
   onCreated: (scheduledAt: string | null) => void;
@@ -109,6 +110,7 @@ const SCHEDULE_PRESETS: { label: string; at: () => Date }[] = [
 
 export function BroadcastComposerForm({
   botId,
+  platform,
   counts,
   onCreated,
   mediaReady,
@@ -116,6 +118,13 @@ export function BroadcastComposerForm({
   idPrefix = 'broadcast',
 }: BroadcastComposerFormProps) {
   const { showAlert } = useAlert();
+  const mounted = useRef(true);
+  const objectUrls = useRef(new Set<string>());
+  useEffect(() => {
+    mounted.current = true;
+    const urls = objectUrls.current;
+    return () => { mounted.current = false; urls.forEach(url => URL.revokeObjectURL(url)); urls.clear(); };
+  }, []);
   const [text, setText] = useState('');
   const [audience, setAudience] = useState<AudienceFilter>('all');
   const [scheduleMode, setScheduleMode] = useState<'now' | 'later'>('now');
@@ -135,10 +144,10 @@ export function BroadcastComposerForm({
   const scheduledIso = scheduleMode === 'later' ? toIsoOrNull(scheduleAt) : null;
   const scheduleEmpty = scheduleMode === 'later' && !scheduleAt;
   const mediaPendingLocal = pendingFiles.length > 0;
-  const isMax = useAppState().appState.bots.find(bot => bot.id === botId)?.platform === 'max';
+  const isMax = platform === 'max';
   const hasMediaAttached = assetIds.length > 0 || pendingFiles.length > 0;
-  const maxLimit = hasMediaAttached ? 1024 : 4096;
-  const plainLength = isMax ? text.trim().length : getPlainTextLength(text);
+  const maxLimit = isMax ? 4000 : hasMediaAttached ? 1024 : 4096;
+  const plainLength = isMax ? Array.from(text.trim()).length : getPlainTextLength(text);
   const isOverLimit = plainLength > maxLimit;
 
   const isValid =
@@ -193,6 +202,10 @@ export function BroadcastComposerForm({
     const accepted: PendingMedia[] = [];
     for (const file of Array.from(files)) {
       if (assetIds.length + pendingFiles.length + accepted.length >= MAX_MEDIA) break;
+      if (isMax && (!/\.(?:jpe?g|png)$/i.test(file.name) || !file.size || file.size > 10 * 1024 * 1024)) {
+        showAlert({ type: 'warning', title: 'Не удалось прикрепить фото', message: 'Для MAX выберите JPG или PNG размером до 10 МБ.' });
+        continue;
+      }
       if (file.size > MAX_FILE_BYTES) continue;
       const isPhoto = file.type.startsWith('image/');
       const isVideo = file.type.startsWith('video/');
@@ -200,17 +213,18 @@ export function BroadcastComposerForm({
       const isExtPhoto = ['png', 'jpg', 'jpeg', 'gif', 'webp', 'svg', 'bmp', 'ico', 'heic', 'heif', 'avif'].includes(ext);
       const isExtVideo = ['mp4', 'mov', 'webm', 'avi', 'mkv', 'm4v', '3gp'].includes(ext);
       if (!isPhoto && !isVideo && !isExtPhoto && !isExtVideo) continue;
+      const url = URL.createObjectURL(file);
+      objectUrls.current.add(url);
       accepted.push({
-        url: URL.createObjectURL(file),
+        url,
         file,
         type: isPhoto || isExtPhoto ? 'photo' : 'video',
       });
     }
     setPendingFiles((prev) => [...prev, ...accepted]);
-  }, [assetIds.length, pendingFiles.length]);
+  }, [assetIds.length, pendingFiles.length, isMax, showAlert]);
 
   useEffect(() => {
-    if (isMax) return;
     const handlePaste = (e: ClipboardEvent) => {
       if (e.defaultPrevented) return;
       const mediaFiles = getMediaFilesFromClipboard(e);
@@ -228,7 +242,7 @@ export function BroadcastComposerForm({
     setPendingFiles((prev) => {
       const copy = [...prev];
       const [removed] = copy.splice(index, 1);
-      if (removed) URL.revokeObjectURL(removed.url);
+      if (removed) { URL.revokeObjectURL(removed.url); objectUrls.current.delete(removed.url); }
       return copy;
     });
   };
@@ -254,6 +268,7 @@ export function BroadcastComposerForm({
       if (pendingFiles.length && mediaReady) {
         for (const item of pendingFiles) {
           const uploaded = await apiService.uploadBotMedia(botId, 'broadcast', item.file);
+          if (!mounted.current) return;
           finalAssetIds.push(uploaded.id);
         }
       }
@@ -262,9 +277,12 @@ export function BroadcastComposerForm({
         mediaAssetIds: finalAssetIds,
         button: buildButton(),
       });
-      pendingFiles.forEach((item) => URL.revokeObjectURL(item.url));
+      if (!mounted.current) return;
+      pendingFiles.forEach((item) => { URL.revokeObjectURL(item.url); objectUrls.current.delete(item.url); });
+      setText(''); setAssetIds([]); setPendingFiles([]);
       onCreated(scheduledIso);
     } catch (error) {
+      if (!mounted.current) return;
       showAlert({
         type: 'danger',
         title: 'Не удалось создать рассылку',
@@ -272,7 +290,7 @@ export function BroadcastComposerForm({
           error instanceof Error ? error.message : 'Попробуйте ещё раз позже',
       });
     } finally {
-      setIsSubmitting(false);
+      if (mounted.current) setIsSubmitting(false);
     }
   };
 
@@ -282,9 +300,9 @@ export function BroadcastComposerForm({
       showAlert({
         type: 'danger',
         title: 'Превышен лимит текста',
-        message: hasMediaAttached
+        message: hasMediaAttached && !isMax
           ? `При наличии медиа длина текста в Telegram не может превышать 1 024 символа (сейчас ${plainLength}).`
-          : `Длина сообщения в ${isMax ? 'MAX' : 'Telegram'} не может превышать 4 096 символов (сейчас ${plainLength}).`,
+          : `Длина сообщения в ${isMax ? 'MAX' : 'Telegram'} не может превышать ${maxLimit} символов (сейчас ${plainLength}).`,
       });
       return;
     }
@@ -299,7 +317,7 @@ export function BroadcastComposerForm({
       showAlert({
         type: 'warning',
         title: 'Медиа прикрепится после привязки бота',
-        message: 'Подключите Telegram-токен в разделе «Интеграции» и нажмите START в боте — медиа загрузятся автоматически.',
+        message: isMax ? 'Подключите бота MAX в разделе «Интеграции».' : 'Подключите Telegram-токен в разделе «Интеграции» и нажмите START в боте — медиа загрузятся автоматически.',
         confirmText: 'Понятно',
       });
       return;
@@ -311,10 +329,10 @@ export function BroadcastComposerForm({
     <div className="flex flex-col min-h-full flex-1">
       <div className="space-y-4 flex-1">
         {/* ── Медиа: компактные чипы 64px + плитка «+» ── */}
-      {!isMax && <div>
+      <div>
         <div className="flex items-center justify-between">
           <p className="text-micro font-medium uppercase tracking-wide text-fg-tertiary">
-            Фото и видео
+            {isMax ? 'Фото' : 'Фото и видео'}
           </p>
           <span className="text-micro text-fg-tertiary tabular-nums">
             {assetIds.length + pendingFiles.length} / {MAX_MEDIA}
@@ -377,7 +395,7 @@ export function BroadcastComposerForm({
             <li>
               <label
                 htmlFor={`${idPrefix}-media`}
-                title="Добавить фото или видео (или вставьте из буфера Ctrl+V)"
+                title={isMax ? "Добавить фото MAX" : "Добавить фото или видео (или вставьте из буфера Ctrl+V)"}
                 className="flex size-16 cursor-pointer flex-col items-center justify-center gap-0.5 rounded-xl border border-dashed border-border-strong text-fg-tertiary transition-colors hover:border-primary hover:text-primary"
               >
                 <ImagePlus className="size-5" aria-hidden />
@@ -387,14 +405,14 @@ export function BroadcastComposerForm({
           )}
         </ul>
         <p className="mt-1.5 text-micro text-fg-tertiary">
-          {mediaPendingLocal
+          {isMax ? 'До 10 фото JPG или PNG, до 10 МБ каждое. Текст и кнопки придут вместе с фото.' : mediaPendingLocal
             ? 'Прикрепится при отправке · до 10 файлов · можно вставить Ctrl+V'
             : 'Медиа уйдёт одним сообщением, текст — следующим · до 10 файлов · можно вставить Ctrl+V'}
         </p>
         <input
           id={`${idPrefix}-media`}
           type="file"
-          accept="image/*,video/*"
+          accept={isMax ? "image/jpeg,image/png,.jpg,.jpeg,.png" : "image/*,video/*"}
           multiple
           className="sr-only"
           onChange={(event) => {
@@ -402,9 +420,7 @@ export function BroadcastComposerForm({
             event.target.value = '';
           }}
         />
-      </div>}
-
-      {isMax && <p className="text-meta text-fg-tertiary">В MAX рассылка отправляется обычным текстом и кнопками, без форматирования и вложений.</p>}
+      </div>
       {/* ── Текст рассылки ── */}
       <div>
         <label

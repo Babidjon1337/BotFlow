@@ -85,7 +85,12 @@ function collectTariffOptions(nodes: unknown[]): BroadcastTariffOption[] {
   return options;
 }
 
-export function BroadcastsScreen({ bot, initialTab = 'broadcasts' }: { bot: BotConfig; initialTab?: BroadcastsTab }) {
+export function BroadcastsScreen(props: { bot: BotConfig; initialTab?: BroadcastsTab }) {
+  // Draft text and staged media must never follow an owner into another bot.
+  return <BroadcastsWorkspace key={props.bot.id} {...props} />;
+}
+
+function BroadcastsWorkspace({ bot, initialTab = 'broadcasts' }: { bot: BotConfig; initialTab?: BroadcastsTab }) {
   const [tab, setTab] = useState<BroadcastsTab>(initialTab);
   const [summary, setSummary] = useState<AudienceSummary | null>(null);
   const [summaryLoading, setSummaryLoading] = useState(true);
@@ -180,7 +185,7 @@ export function BroadcastsScreen({ bot, initialTab = 'broadcasts' }: { bot: BotC
             />
           </div>
         ) : (
-          <BroadcastsTabContent botId={bot.id} counts={summary} mediaReady={Boolean(bot.mediaSyncDone)} onCreated={notifyCreated} />
+          <BroadcastsTabContent platform={bot.platform ?? "telegram"} botId={bot.id} counts={summary} mediaReady={Boolean(bot.mediaSyncDone)} onCreated={notifyCreated} />
         )}
       </div>
 
@@ -188,6 +193,7 @@ export function BroadcastsScreen({ bot, initialTab = 'broadcasts' }: { bot: BotC
       <AnimatePresence>
         {composerOpen && (
           <BroadcastComposerSheet
+            platform={bot.platform ?? "telegram"}
             botId={bot.id}
             counts={summary}
             mediaReady={Boolean(bot.mediaSyncDone)}
@@ -579,11 +585,13 @@ function InvoiceSheet({
 /* ── История рассылок ───────────────────────────────────────── */
 
 function BroadcastsTabContent({
+  platform,
   botId,
   counts,
   mediaReady,
   onCreated,
 }: {
+  platform: NonNullable<BotConfig["platform"]>;
   botId: string;
   counts: AudienceSummary | null;
   mediaReady: boolean;
@@ -770,6 +778,7 @@ function BroadcastsTabContent({
           <div className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden p-4 sm:p-5 flex flex-col">
             {counts && counts.all > 0 ? (
               <BroadcastComposerForm
+                platform={platform}
                 botId={botId}
                 counts={counts}
                 onCreated={(scheduledAt) => {
@@ -955,6 +964,7 @@ function BroadcastsTabContent({
     <AnimatePresence>
       {isMobileComposerOpen && (
         <BroadcastComposerSheet
+          platform={platform}
           botId={botId}
           counts={counts}
           mediaReady={mediaReady}

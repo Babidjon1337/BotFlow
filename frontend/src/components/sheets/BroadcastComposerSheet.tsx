@@ -3,7 +3,10 @@ import { X, ArrowLeft } from 'lucide-react';
 import { BroadcastComposerForm, type BroadcastTariffOption } from '../common/BroadcastComposerForm';
 import type { AudienceSummary } from '../../services/api';
 
+import type { BotPlatform } from '../../types';
+
 interface BroadcastComposerSheetProps {
+  platform: BotPlatform;
   botId: string;
   counts: AudienceSummary | null;
   /** Готов ли бот к загрузке медиа (токен + START выполнены). */
@@ -17,6 +20,7 @@ interface BroadcastComposerSheetProps {
 /** Полноэкранное окно создания рассылки на телефоне с кнопкой Назад */
 export const BroadcastComposerSheet = ({
   botId,
+  platform,
   counts,
   mediaReady,
   tariffs = [],
@@ -75,6 +79,7 @@ export const BroadcastComposerSheet = ({
         <div className="flex-1 overflow-y-auto p-4 sm:p-6 flex flex-col">
           <BroadcastComposerForm
             botId={botId}
+            platform={platform}
             counts={counts}
             onCreated={onCreated}
             mediaReady={mediaReady}
