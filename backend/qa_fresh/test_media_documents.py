@@ -8,7 +8,7 @@ from sqlalchemy import select
 
 import api_router
 from conftest import headers
-from database.models import BotConfig, ConnectedChat, MediaAsset
+from database.models import BotConfig, ConnectedChat, MaxBotConnection, MediaAsset
 from services import max_access, media_upload_session
 from services.security import crypto
 from test_dashboard_journeys import OWNER, OTHER, draft, want
@@ -118,7 +118,17 @@ async def test_max_connected_chat_rejects_channel_and_successful_group_checks(qa
     monkeypatch.setattr(max_access,"max_client",AsyncMock(return_value=api))
     want(await qa.api.post(p+"/media-sync",headers=h),409)
     want(await qa.api.post(p+"/media-upload-session",headers=h,json={"node_id":"start"}),409)
-    want(await qa.api.post(p+"/media?node_id=start",headers=h,files={"file":("fixture.txt",TEXT,"text/plain")}),415)
+    # TXT is supported by MAX now. This bot has an old media-sync flag but no MAX credential.
+    raw={"file":("fixture.txt",TEXT,"text/plain")}
+    disconnected=want(await qa.api.post(p+"/media?node_id=start",headers=h,files=raw),409)
+    assert disconnected["detail"]=="Подключите бота MAX в разделе «Интеграции»."
+    async with qa.db.begin() as s:
+        s.add(MaxBotConnection(bot_id=bid,max_bot_id=9000+bid,token_enc=b"fixture-only",webhook_secret_enc=b"fixture-only"))
+    api.upload_media=AsyncMock(return_value="offline-file-token")
+    doc=want(await qa.api.post(p+"/media?node_id=start",headers=h,files=raw))
+    assert doc["mediaType"]=="document" and doc["fileId"]=="max:"+doc["id"]
+    assert "offline-file-token" not in str(doc)
+    api.upload_media.assert_awaited_once_with("file",TEXT,"media.txt","text/plain")
     good=want(await qa.api.post(p+"/chat-delivery/verify",headers=h,json={"chatId":"8090"}))
     assert good["chatTitle"]=="Hidden group"
     denied=want(await qa.api.post(p+"/chat-delivery/verify",headers=h,json={"chatId":"8091"}),422)
