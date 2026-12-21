@@ -724,6 +724,14 @@ function BroadcastsTabContent({
   };
 
   if (broadcasts === null) {
+    if (error) return (
+      <div role="alert" className="rounded-2xl border border-border p-4 text-body-sm">
+        <p>Не удалось загрузить список рассылок.</p>
+        <button type="button" className="mt-2 text-primary" onClick={() => { setError(null); void load(); }}>
+          Повторить загрузку
+        </button>
+      </div>
+    );
     return (
       <div className="space-y-3">
         {Array.from({ length: 3 }).map((_, index) => (

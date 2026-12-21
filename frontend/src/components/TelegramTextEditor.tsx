@@ -34,6 +34,8 @@ import { apiService } from "../services/api";
 import type { NodeMediaAsset } from "../types";
 import { getMediaFilesFromClipboard } from "../utils/clipboardMedia";
 import { DocumentThumbnail } from "./common/DocumentThumbnail";
+import { MAX_STEP_ACCEPT, maxSelectionIssue } from '../utils/maxNativeMedia';
+import { MaxStoredMedia } from './common/MaxStoredMedia';
 import { ALLOWED_MEDIA_ACCEPT, validateMediaFile } from "../utils/mediaValidation";
 
 function captureFirstFrame(videoUrl: string): Promise<string> {
@@ -287,6 +289,7 @@ export interface TelegramTextEditorProps {
   toolbarAccessory?: ReactNode;
   mediaHint?: string;
   maxPhotosOnly?: boolean;
+  maxStepMedia?: boolean;
   mediaButtonLabel?: string;
   maxCharacters?: number;
   className?: string;
@@ -312,6 +315,7 @@ export const TelegramTextEditor = ({
   toolbarAccessory,
   mediaHint,
   maxPhotosOnly = false,
+  maxStepMedia = false,
   mediaButtonLabel,
   maxCharacters,
   className = "",
@@ -321,6 +325,7 @@ export const TelegramTextEditor = ({
   const editorRef = useRef<HTMLDivElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const editorId = useId();
+  const [mediaIssue, setMediaIssue] = useState<string | null>(null);
   const [isUploading, setIsUploading] = useState(false);
   const [isDraggingOver, setIsDraggingOver] = useState(false);
   const [isEditorFocused, setIsEditorFocused] = useState(false);
@@ -466,9 +471,17 @@ export const TelegramTextEditor = ({
     }
   };
 
+  const rejectMaxBatch = (files: File[]) => {
+    if (!maxStepMedia || !files.length) return false;
+    const issue = maxSelectionIssue(files, allAssets.map(asset => asset.mediaType), 'step', true);
+    setMediaIssue(issue);
+    return !!issue;
+  };
+
   const handlePaste = (event: React.ClipboardEvent<HTMLDivElement>) => {
     // 1. Проверяем вставку медиафайлов из буфера обмена (картинки, видео, документы)
     const rawFiles = getMediaFilesFromClipboard(event);
+    if (rejectMaxBatch(rawFiles)) { event.preventDefault(); event.stopPropagation(); return; }
     const mediaFiles: File[] = [];
     for (const f of rawFiles) {
       const val = validateMediaFile(f);
@@ -486,7 +499,7 @@ export const TelegramTextEditor = ({
       (async () => {
         try {
           for (const mediaFile of mediaFiles) {
-            if (!maxPhotosOnly && mediaFile.size > 50 * 1024 * 1024) {
+            if (!maxStepMedia && !maxPhotosOnly && mediaFile.size > 50 * 1024 * 1024) {
               if (onUploadLargeMedia) {
                 onUploadLargeMedia(mediaFile);
               } else {
@@ -545,6 +558,7 @@ export const TelegramTextEditor = ({
     e.preventDefault();
     setIsDraggingOver(false);
     const rawFiles = Array.from(e.dataTransfer.files || []);
+    if (rejectMaxBatch(rawFiles)) return;
     const files: File[] = [];
     for (const f of rawFiles) {
       const val = validateMediaFile(f);
@@ -558,7 +572,7 @@ export const TelegramTextEditor = ({
       setIsUploading(true);
       try {
         for (const mediaFile of files) {
-          if (!maxPhotosOnly && mediaFile.size > 50 * 1024 * 1024) {
+          if (!maxStepMedia && !maxPhotosOnly && mediaFile.size > 50 * 1024 * 1024) {
             if (onUploadLargeMedia) {
               onUploadLargeMedia(mediaFile);
             } else {
@@ -897,6 +911,7 @@ export const TelegramTextEditor = ({
     const rawFiles = Array.from(event.target.files || []);
     event.target.value = "";
     if (rawFiles.length === 0 || !onUploadMedia) return;
+    if (rejectMaxBatch(rawFiles)) return;
     const selectedFiles: File[] = [];
     for (const f of rawFiles) {
       const val = validateMediaFile(f);
@@ -911,7 +926,7 @@ export const TelegramTextEditor = ({
     setIsUploading(true);
     try {
       for (const selectedFile of selectedFiles) {
-        if (!maxPhotosOnly && selectedFile.size > 50 * 1024 * 1024) {
+        if (!maxStepMedia && !maxPhotosOnly && selectedFile.size > 50 * 1024 * 1024) {
           if (onUploadLargeMedia) {
             onUploadLargeMedia(selectedFile);
           } else {
@@ -956,11 +971,12 @@ export const TelegramTextEditor = ({
           : "border-[var(--color-border)] focus-within:border-[var(--color-primary)]"
       } ${className}`}
     >
+      {maxStepMedia && mediaIssue && <p role="alert" className="px-3 py-1 text-xs text-[var(--color-danger)]">{mediaIssue}</p>}
       <input
         ref={fileInputRef}
         type="file"
         multiple
-        accept={maxPhotosOnly ? "image/jpeg,image/png" : ALLOWED_MEDIA_ACCEPT}
+        accept={maxPhotosOnly ? "image/jpeg,image/png" : maxStepMedia ? MAX_STEP_ACCEPT : ALLOWED_MEDIA_ACCEPT}
         className="sr-only"
         onChange={handleFileChange}
       />
@@ -1004,10 +1020,7 @@ export const TelegramTextEditor = ({
                   >
                     <div className="relative flex size-full items-center justify-center overflow-hidden rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] pointer-events-none select-none">
                       {asset.mediaFileId?.startsWith("max:") ? (
-                        <span className="flex flex-col items-center text-[10px]" title="Фото хранится в MAX; проверьте его в боте">
-                          <ImageIcon size={16} aria-hidden="true" />
-                          MAX
-                        </span>
+                        <MaxStoredMedia type={asset.mediaType} name={asset.fileName} compact />
                       ) : botId && asset.mediaAssetId ? (
                         <SyncedMediaPreview
                           botId={botId}

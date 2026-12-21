@@ -7,6 +7,8 @@ import {
   ImagePlus,
   Link2,
   Play,
+  FileText,
+  Music,
   Send,
   X,
   Ban,
@@ -22,6 +24,7 @@ import { DateTimePicker } from './DateTimePicker';
 import { TelegramTextEditor } from '../TelegramTextEditor';
 import { getPlainTextLength } from '../../lib/telegramHtml';
 import { apiService } from '../../services/api';
+import { MAX_BROADCAST_ACCEPT, maxFileKind, maxSelectionIssue, type MaxMediaKind } from '../../utils/maxNativeMedia';
 import { getMediaFilesFromClipboard } from '../../utils/clipboardMedia';
 import type { BroadcastButton } from '../../services/api';
 import type {
@@ -39,7 +42,7 @@ export type PendingMedia = {
   /** Локальный object-url для превью. */
   url: string;
   file: File;
-  type: 'photo' | 'video';
+  type: MaxMediaKind;
 };
 
 interface BroadcastComposerFormProps {
@@ -119,6 +122,7 @@ export function BroadcastComposerForm({
 }: BroadcastComposerFormProps) {
   const { showAlert } = useAlert();
   const mounted = useRef(true);
+  const uploadedRefs = useRef(new WeakMap<File, string>());
   const objectUrls = useRef(new Set<string>());
   useEffect(() => {
     mounted.current = true;
@@ -145,6 +149,7 @@ export function BroadcastComposerForm({
   const scheduleEmpty = scheduleMode === 'later' && !scheduleAt;
   const mediaPendingLocal = pendingFiles.length > 0;
   const isMax = platform === 'max';
+  const hasAudio = isMax && pendingFiles.some(f => f.type === 'audio');
   const hasMediaAttached = assetIds.length > 0 || pendingFiles.length > 0;
   const maxLimit = isMax ? 4000 : hasMediaAttached ? 1024 : 4096;
   const plainLength = isMax ? Array.from(text.trim()).length : getPlainTextLength(text);
@@ -199,13 +204,21 @@ export function BroadcastComposerForm({
 
   const addFiles = useCallback((files: FileList | File[] | null) => {
     if (!files || (Array.isArray(files) ? files.length === 0 : files.length === 0)) return;
+    if (isMax) {
+      const picked = Array.from(files);
+      const issue = maxSelectionIssue(picked, pendingFiles.map(item => item.type), 'broadcast', buttonMode !== 'none');
+      if (issue) { showAlert({ type: 'warning', title: 'Не удалось прикрепить медиа', message: issue }); return; }
+      const accepted = picked.map(file => {
+        const url = URL.createObjectURL(file);
+        objectUrls.current.add(url);
+        return { url, file, type: maxFileKind(file.name)! };
+      });
+      setPendingFiles(prev => [...prev, ...accepted]);
+      return;
+    }
     const accepted: PendingMedia[] = [];
     for (const file of Array.from(files)) {
       if (assetIds.length + pendingFiles.length + accepted.length >= MAX_MEDIA) break;
-      if (isMax && (!/\.(?:jpe?g|png)$/i.test(file.name) || !file.size || file.size > 10 * 1024 * 1024)) {
-        showAlert({ type: 'warning', title: 'Не удалось прикрепить фото', message: 'Для MAX выберите JPG или PNG размером до 10 МБ.' });
-        continue;
-      }
       if (file.size > MAX_FILE_BYTES) continue;
       const isPhoto = file.type.startsWith('image/');
       const isVideo = file.type.startsWith('video/');
@@ -222,7 +235,7 @@ export function BroadcastComposerForm({
       });
     }
     setPendingFiles((prev) => [...prev, ...accepted]);
-  }, [assetIds.length, pendingFiles.length, isMax, showAlert]);
+  }, [assetIds.length, pendingFiles, isMax, buttonMode, showAlert]);
 
   useEffect(() => {
     const handlePaste = (e: ClipboardEvent) => {
@@ -267,8 +280,11 @@ export function BroadcastComposerForm({
       // Локальные медиа — загружаем бесшумно при отправке (бот уже привязан).
       if (pendingFiles.length && mediaReady) {
         for (const item of pendingFiles) {
+          const cached = isMax && uploadedRefs.current.get(item.file);
+          if (cached) { finalAssetIds.push(cached); continue; }
           const uploaded = await apiService.uploadBotMedia(botId, 'broadcast', item.file);
           if (!mounted.current) return;
+          if (isMax) uploadedRefs.current.set(item.file, uploaded.id);
           finalAssetIds.push(uploaded.id);
         }
       }
@@ -332,7 +348,7 @@ export function BroadcastComposerForm({
       <div>
         <div className="flex items-center justify-between">
           <p className="text-micro font-medium uppercase tracking-wide text-fg-tertiary">
-            {isMax ? 'Фото' : 'Фото и видео'}
+            {isMax ? 'Медиа' : 'Фото и видео'}
           </p>
           <span className="text-micro text-fg-tertiary tabular-nums">
             {assetIds.length + pendingFiles.length} / {MAX_MEDIA}
@@ -365,6 +381,7 @@ export function BroadcastComposerForm({
             {pendingFiles.map((item, index) => (
               <motion.li
                 key={item.url}
+                title={item.file.name}
                 layout
                 initial={{ opacity: 0, scale: 0.6 }}
                 animate={{ opacity: 1, scale: 1 }}
@@ -376,8 +393,8 @@ export function BroadcastComposerForm({
                   <img src={item.url} alt="" className="h-full w-full object-cover" />
                 ) : (
                   <span className="flex flex-col items-center gap-0.5 text-fg-tertiary">
-                    <Play className="size-5" aria-hidden />
-                    <span className="text-[9px] font-semibold">видео</span>
+                    {item.type === 'audio' ? <Music className="size-5" aria-hidden /> : item.type === 'document' ? <FileText className="size-5" aria-hidden /> : <Play className="size-5" aria-hidden />}
+                    <span className="max-w-[56px] truncate text-[9px] font-semibold">{isMax ? item.file.name : 'видео'}</span>
                   </span>
                 )}
                 <button
@@ -395,24 +412,24 @@ export function BroadcastComposerForm({
             <li>
               <label
                 htmlFor={`${idPrefix}-media`}
-                title={isMax ? "Добавить фото MAX" : "Добавить фото или видео (или вставьте из буфера Ctrl+V)"}
+                title={isMax ? "Добавить медиа MAX" : "Добавить фото или видео (или вставьте из буфера Ctrl+V)"}
                 className="flex size-16 cursor-pointer flex-col items-center justify-center gap-0.5 rounded-xl border border-dashed border-border-strong text-fg-tertiary transition-colors hover:border-primary hover:text-primary"
               >
                 <ImagePlus className="size-5" aria-hidden />
-                <span className="text-[10px] font-semibold">фото</span>
+                <span className="text-[10px] font-semibold">{isMax ? "Медиа" : "фото"}</span>
               </label>
             </li>
           )}
         </ul>
         <p className="mt-1.5 text-micro text-fg-tertiary">
-          {isMax ? 'До 10 фото JPG или PNG, до 10 МБ каждое. Текст и кнопки придут вместе с фото.' : mediaPendingLocal
+          {isMax ? 'До 10 фото JPG/PNG и видео MP4 вместе, или один PDF/TXT. MP3 до 60 минут, без кнопки и других вложений. До 10 МБ на файл.' : mediaPendingLocal
             ? 'Прикрепится при отправке · до 10 файлов · можно вставить Ctrl+V'
             : 'Медиа уйдёт одним сообщением, текст — следующим · до 10 файлов · можно вставить Ctrl+V'}
         </p>
         <input
           id={`${idPrefix}-media`}
           type="file"
-          accept={isMax ? "image/jpeg,image/png,.jpg,.jpeg,.png" : "image/*,video/*"}
+          accept={isMax ? MAX_BROADCAST_ACCEPT : "image/*,video/*"}
           multiple
           className="sr-only"
           onChange={(event) => {
@@ -474,6 +491,8 @@ export function BroadcastComposerForm({
                 key={option.value}
                 type="button"
                 aria-pressed={isSelected}
+                disabled={hasAudio && option.value !== 'none'}
+                title={hasAudio && option.value !== 'none' ? 'MP3 отправляется без кнопки' : undefined}
                 onClick={() => setButtonMode(option.value)}
                 className={`flex h-8 items-center gap-1.5 rounded-lg px-3 text-xs font-semibold transition-all ${
                   isSelected
@@ -488,6 +507,7 @@ export function BroadcastComposerForm({
           })}
         </div>
 
+        {hasAudio && <p className="mt-1 text-micro text-fg-tertiary">К MP3 нельзя добавить кнопку. Уберите аудио, чтобы выбрать кнопку.</p>}
         {buttonMode === 'consult' && (
           <div className="mt-2.5 space-y-2.5">
             <div>

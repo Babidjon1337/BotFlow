@@ -17,6 +17,8 @@ import {
 } from "lucide-react";
 import { EmptyBotState } from "../EmptyBotState";
 import type { NodeMediaAsset, FunnelNode } from "../../types";
+import { MaxStoredMedia } from "../common/MaxStoredMedia";
+import { MAX_STEP_HINT, maxSelectionIssue } from "../../utils/maxNativeMedia";
 import { FunnelCard } from "../FunnelCard";
 import { TelegramTextEditor, SyncedMediaPreview } from "../TelegramTextEditor";
 import { PaymentBlockEditor } from "../PaymentBlockEditor";
@@ -110,6 +112,7 @@ const MessageBubble = ({
   mediaAssetId,
   mediaType,
   mediaAssets = [],
+  isMax,
   botId,
   theme,
   onButtonClick,
@@ -120,6 +123,7 @@ const MessageBubble = ({
   mediaAssetId?: string | null;
   mediaType?: "photo" | "video" | "document" | null;
   mediaAssets?: NodeMediaAsset[];
+  isMax?: boolean;
   botId?: string;
   theme: "light" | "dark";
   onButtonClick?: (btnIndex: 1 | 2) => void;
@@ -159,25 +163,25 @@ const MessageBubble = ({
         <div style={{ display: "flex", flexDirection: "column", gap: "6px", marginBottom: text ? "8px" : "0" }}>
           {sortedMediaAssets.map((asset) => (
             <div key={asset.mediaAssetId} style={{ overflow: "hidden", borderRadius: "10px" }}>
-              <SyncedMediaPreview
+              {isMax ? <MaxStoredMedia type={asset.mediaType} name={asset.fileName} /> : <SyncedMediaPreview
                 botId={botId}
                 assetId={asset.mediaAssetId}
                 mediaType={asset.mediaType}
                 fileName={asset.fileName}
                 compact={false}
-              />
+              />}
             </div>
           ))}
         </div>
       )}
       {mediaAssetId && botId && sortedMediaAssets.length <= 1 && (
         <div style={{ marginBottom: text ? "8px" : "0", overflow: "hidden", borderRadius: "12px" }}>
-          <SyncedMediaPreview
+          {isMax ? <MaxStoredMedia type={mediaType} name={sortedMediaAssets[0]?.fileName} /> : <SyncedMediaPreview
             botId={botId}
             assetId={mediaAssetId}
             mediaType={mediaType}
             compact={false}
-          />
+          />}
         </div>
       )}
       {text && (
@@ -285,15 +289,15 @@ export const Build = ({ onNavigateToCreateTariff }: BuildProps = {}) => {
     if (!appState.activeBot) return;
     const uploadBotId = appState.activeBot.id;
     const workspaceGeneration = getFunnelWorkspaceGeneration();
-    const isMaxPhoto = appState.activeBot.platform === "max";
-    if (isMaxPhoto && (
-      !/\.(jpe?g|png)$/i.test(file.name) || file.size > 10 * 1024 * 1024
-    )) {
-      setToastType("error");
-      setToastMessage("Для MAX выберите фото JPG или PNG до 10 МБ.");
-      return;
+    const isMax = appState.activeBot.platform === "max";
+    if (isMax) {
+      const current = getBlock(nodeId);
+      const existing = current?.mediaAssets?.length ? current.mediaAssets.map(a => a.mediaType)
+        : current?.mediaAssetId && current.mediaType ? [current.mediaType] : [];
+      const issue = maxSelectionIssue([file], existing, nodeId === "payment" ? "payment" : "step", true);
+      if (issue) { setToastType("error"); setToastMessage(issue); return; }
     }
-    if (!isMaxPhoto && file.size > 50 * 1024 * 1024) {
+    if (!isMax && file.size > 50 * 1024 * 1024) {
       handleLargeFileDetected(nodeId, file);
       return;
     }
@@ -342,9 +346,9 @@ export const Build = ({ onNavigateToCreateTariff }: BuildProps = {}) => {
       });
 
       setToastType("success");
-      setToastMessage(isMaxPhoto ? "Фото загружено в MAX" : "Файл синхронизирован с Telegram");
+      setToastMessage(isMax ? "Файл загружен в MAX" : "Файл синхронизирован с Telegram");
     } catch (error: any) {
-      if (!isMaxPhoto && (file.size > 20 * 1024 * 1024 || (error?.message && /размер|слишком|large|413|entity too large/i.test(error.message)))) {
+      if (!isMax && (file.size > 20 * 1024 * 1024 || (error?.message && /размер|слишком|large|413|entity too large/i.test(error.message)))) {
         handleLargeFileDetected(nodeId, file);
         return;
       }
@@ -1112,7 +1116,8 @@ export const Build = ({ onNavigateToCreateTariff }: BuildProps = {}) => {
                     mediaAssetId={getBlock("start")?.mediaAssetId}
                     mediaType={getBlock("start")?.mediaType}
                     mediaAssets={getBlock("start")?.mediaAssets ?? []}
-                    mediaHint={appState.activeBot.platform === "max" ? "Только фото JPG и PNG, до 10 МБ на файл" : undefined}
+                    maxStepMedia={appState.activeBot.platform === "max"}
+                    mediaHint={appState.activeBot.platform === "max" ? MAX_STEP_HINT : undefined}
                     onUploadMedia={(file) => handleMediaUpload("start", file)}
                     onUploadLargeMedia={appState.activeBot.platform === "max" ? undefined : (file) => handleLargeFileDetected("start", file)}
                     onRemoveMedia={(assetId) => removeMedia("start", assetId)}
@@ -1169,7 +1174,8 @@ export const Build = ({ onNavigateToCreateTariff }: BuildProps = {}) => {
                         mediaAssetId={block.mediaAssetId}
                         mediaType={block.mediaType}
                         mediaAssets={block.mediaAssets ?? []}
-                        mediaHint={appState.activeBot?.platform === "max" ? "Только фото JPG и PNG, до 10 МБ на файл" : undefined}
+                        maxStepMedia={appState.activeBot?.platform === "max"}
+                        mediaHint={appState.activeBot?.platform === "max" ? MAX_STEP_HINT : undefined}
                         onUploadMedia={(file) => handleMediaUpload(block.id, file)}
                         onUploadLargeMedia={appState.activeBot?.platform === "max" ? undefined : (file) => handleLargeFileDetected(block.id, file)}
                         onRemoveMedia={(assetId) => removeMedia(block.id, assetId)}
@@ -1461,6 +1467,7 @@ export const Build = ({ onNavigateToCreateTariff }: BuildProps = {}) => {
                           }}
                         >
                           <MessageBubble
+                            isMax={appState.activeBot.platform === "max"}
                             text={getBlock("start")?.content}
                             button={getBlock("start")?.buttonText}
                             button2={
@@ -1497,6 +1504,7 @@ export const Build = ({ onNavigateToCreateTariff }: BuildProps = {}) => {
                               <span>Через {formatDelayLabel(r.delay || (rIdx === 0 ? "1ч" : "24ч"))} (если не купил)</span>
                             </div>
                             <MessageBubble
+                              isMax={appState.activeBot?.platform === "max"}
                               text={r.content}
                               button={r.buttonText}
                               button2={
