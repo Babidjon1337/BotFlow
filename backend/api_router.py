@@ -2859,7 +2859,8 @@ async def upload_bot_media(
     # Медиа рассылки не принадлежит узлу воронки: это самостоятельный ассет бота,
     # который затем передаётся в media_asset_ids конкретной рассылки.
     is_broadcast_media = node_id == BROADCAST_MEDIA_NODE_ID
-    if is_broadcast_media and media_type == "document":
+    native_kind = None
+    if is_broadcast_media and not is_max and media_type == "document":
         raise HTTPException(
             status_code=415,
             detail="В рассылке можно отправить только фото или видео.",
@@ -2887,20 +2888,32 @@ async def upload_bot_media(
         )
         if not is_broadcast_media and target_node is None:
             raise HTTPException(status_code=404, detail="Блок воронки не найден")
-        if is_max and (media_type != "photo" or not (
-            is_broadcast_media or (
-                isinstance(target_node, dict) and (
-                    node_id in {"start", "node_start", "payment"}
-                    or target_node.get("kind") in {"message", "reminder"}
-                )
+        if is_max:
+            is_step = isinstance(target_node, dict) and (
+                node_id in {"start", "node_start"} or target_node.get("kind") in {"message", "reminder"}
             )
-        )):
-            raise HTTPException(
-                status_code=415, detail="MAX: для этого сообщения выберите фото JPG или PNG."
-            )
+            if not (is_broadcast_media or is_step or node_id == "payment"):
+                raise HTTPException(415, "Для этого блока вложение MAX недоступно.")
+            if media_type != "photo":
+                from services.max_media_upload import classify_media
+                if not (is_broadcast_media or is_step) or node_id=="payment":
+                    raise HTTPException(415, "MAX: в этом блоке можно прикрепить только фото JPG или PNG.")
+                try:
+                    native_kind, _ = classify_media(file.filename or "", content_type)
+                except ValueError:
+                    raise HTTPException(415, "MAX: выберите JPG, PNG, MP4, MP3, PDF или TXT.") from None
+                if native_kind == "audio" and not is_broadcast_media:
+                    raise HTTPException(415, "MAX: аудио доступно в рассылке без кнопки.")
+            if is_step:
+                from services.max_media_scope import checked_combo, node_attachments
+                try:
+                    typed = await node_attachments(bot.id, target_node)
+                    checked_combo(typed + [(native_kind or "image", "new")], keyboard=True)
+                except ValueError as exc:
+                    raise HTTPException(422, str(exc)) from None
     payload = await file.read((10 if is_max else 50) * 1024 * 1024 + 1)
     if is_max and (not payload or len(payload) > 10 * 1024 * 1024):
-        raise HTTPException(status_code=413, detail="MAX: фото должно быть не больше 10 МБ.")
+        raise HTTPException(status_code=413, detail="MAX: файл должен быть не больше 10 МБ.")
     if not payload or len(payload) > 50 * 1024 * 1024:
         raise HTTPException(
             status_code=413,
@@ -2913,9 +2926,10 @@ async def upload_bot_media(
 
     if is_max:
         if is_broadcast_media:
-            _, asset, ref = await _store_max_photo(bot, node_id, payload, file)
-            return {"id": str(asset.id), "nodeId": node_id, "mediaType": "photo", "fileId": ref}
-        return await _save_max_funnel_photo(bot, node_id, payload, file)
+            _, asset, ref = await _store_max_asset(bot, node_id, payload, file, native_kind=native_kind)
+            return {"id": str(asset.id), "nodeId": node_id, "mediaType": _editor_media_type(asset.media_type),
+                    "fileId": ref}
+        return await _save_max_funnel_photo(bot, node_id, payload, file, native_kind=native_kind)
 
     telegram_bot = Bot(
         token=crypto.decrypt(bot.bot_token_enc), session=request.app.state.session
@@ -3119,14 +3133,32 @@ async def upload_bot_media(
     }
 
 
+def _editor_media_type(asset_type):
+    # The funnel editor models audio as a document; the persisted asset determines wire type.
+    return "document" if asset_type in {"document","audio"} else asset_type
+
+
 async def _store_max_photo(bot, node_id, payload, file, *, validate_current=None):
+    return await _store_max_asset(bot, node_id, payload, file, validate_current=validate_current)
+
+
+async def _store_max_asset(bot, node_id, payload, file, *, native_kind=None, validate_current=None):
     from database.requests.media_rq import create_media_asset
     from database.requests.max_bot_rq import get_max_bot_connection
     from services.max_access import max_client
     from services.max_api import MaxAPIError
 
     # Restrict uploads to recognized JPEG/PNG bytes, not just client labels.
-    if payload.startswith(b"\xff\xd8\xff"):
+    if native_kind:
+        from services.max_media_upload import classify_media
+        try:
+            classified, mime = classify_media(file.filename or "", file.content_type)
+            if classified != native_kind:
+                raise ValueError()
+        except ValueError:
+            raise HTTPException(415, "Неподдерживаемый тип файла MAX.") from None
+        suffix = (file.filename or "").rsplit(".",1)[-1].lower()
+    elif payload.startswith(b"\xff\xd8\xff"):
         mime, suffix = "image/jpeg", "jpg"
     elif payload.startswith(b"\x89PNG\r\n\x1a\n"):
         mime, suffix = "image/png", "png"
@@ -3138,31 +3170,45 @@ async def _store_max_photo(bot, node_id, payload, file, *, validate_current=None
         raise HTTPException(409, "Подключите бота MAX в разделе «Интеграции».")
     try:
         api = await max_client(bot.id)
-        token = await api.upload_image(payload, f"photo.{suffix}", mime)
-    except (ValueError, MaxAPIError, httpx.HTTPError):
-        raise HTTPException(status_code=502, detail="MAX не принял фото. Попробуйте ещё раз.") from None
+        if native_kind:
+            token = await api.upload_media(native_kind, payload, f"media.{suffix}", mime)
+        else:
+            token = await api.upload_image(payload, f"photo.{suffix}", mime)
+    except ValueError:
+        raise HTTPException(status_code=415, detail="Проверьте формат и содержимое вложения MAX.") from None
+    except (MaxAPIError, httpx.HTTPError):
+        raise HTTPException(status_code=502, detail="MAX не принял вложение. Попробуйте ещё раз.") from None
     current = await get_bot_by_id(bot.id)
     after = await get_max_bot_connection(bot.id)
     if (not current or current.platform != "max" or not current.media_sync_done
             or after is None or after.max_bot_id != connection.max_bot_id):
         raise HTTPException(status_code=409, detail="Подключение MAX изменилось.")
     if validate_current is not None:
-        validate_current(current)
+        await validate_current(current)
+    storage_type = {"file":"document","video":"video","audio":"audio",None:"photo"}[native_kind]
     asset = await create_media_asset(
-        bot.id, node_id, "photo", "max:" + token,
+        bot.id, node_id, storage_type, "max:" + token,
         mime_type=mime, file_name=(file.filename or f"photo.{suffix}")[:255],
     )
     return current, asset, f"max:{asset.id}"
 
 
-async def _save_max_funnel_photo(bot, node_id, payload, file):
-    def validate_current(current):
+async def _save_max_funnel_photo(bot, node_id, payload, file, *, native_kind=None):
+    async def validate_current(current):
         nodes = (current.funnel_schema or {}).get("nodes") or []
         if not any(isinstance(n, dict) and n.get("id") == node_id for n in nodes):
             raise HTTPException(status_code=409, detail="Воронка изменилась. Повторите загрузку.")
 
-    current, asset, ref = await _store_max_photo(
-        bot, node_id, payload, file, validate_current=validate_current,
+        if node_id != "payment":
+            from services.max_media_scope import node_attachments, checked_combo
+            node = next(n for n in nodes if isinstance(n, dict) and n.get("id")==node_id)
+            try:
+                checked_combo([*(await node_attachments(bot.id,node)), (native_kind or "image","new")], keyboard=True)
+            except ValueError as exc:
+                raise HTTPException(409, str(exc)) from None
+
+    current, asset, ref = await _store_max_asset(
+        bot, node_id, payload, file, native_kind=native_kind, validate_current=validate_current,
     )
     schema = dict(current.funnel_schema or {})
     nodes = list(schema.get("nodes") or [])
@@ -3171,17 +3217,18 @@ async def _save_max_funnel_photo(bot, node_id, payload, file):
         item for item in (node.get("mediaAssets") or [])
         if isinstance(item, dict) and str(item.get("mediaFileId", "")).startswith("max:")
     ]
+    editor_type = {"file":"document","video":"video","audio":"document",None:"photo"}[native_kind]
     assets.append({
-        "mediaAssetId": str(asset.id), "mediaFileId": ref, "mediaType": "photo",
+        "mediaAssetId": str(asset.id), "mediaFileId": ref, "mediaType": editor_type,
         "fileName": asset.file_name,
     })
     assets = assets[-10:]
     node.update(media=True, mediaAssetId=assets[0]["mediaAssetId"],
-                mediaFileId=assets[0]["mediaFileId"], mediaType="photo", mediaAssets=assets)
+                mediaFileId=assets[0]["mediaFileId"], mediaType=assets[0]["mediaType"], mediaAssets=assets)
     schema["nodes"] = nodes
     await update_bot_funnel(bot.id, schema, current.funnel_complete)
     return {
-        "id": str(asset.id), "nodeId": node_id, "mediaType": "photo",
+        "id": str(asset.id), "nodeId": node_id, "mediaType": editor_type,
         "fileId": ref, "mediaAssets": assets,
     }
 

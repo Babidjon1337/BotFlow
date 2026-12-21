@@ -246,9 +246,9 @@ async def _send_pending_chunk(
             if media_error:
                 raise ValueError(media_error)
             if isinstance(bot, MaxAPI):
-                from services.max_dialog import send_max_media
-                await send_max_media(bot, recipient.telegram_id, text, keyboard,
-                                     [a.telegram_file_id[4:] for a in media_assets])
+                from services.max_media_scope import db_attachment, send_attachments
+                await send_attachments(bot, recipient.telegram_id, text, keyboard,
+                                       [db_attachment(a) for a in media_assets])
             elif media_assets:
                 await _deliver_media_then_text(
                     bot, recipient.telegram_id, media_assets, text, keyboard=keyboard

@@ -487,7 +487,8 @@ async def send_bot_reminders(bot_id: int, tasks: list[ScheduledTask]) -> list[di
     is_max = getattr(bot_config, "platform", None) == "max"
     if is_max:
         from services.max_access import max_client
-        from services.max_dialog import _plain_text, _callback, _link, _max_photo_tokens, send_max_media
+        from services.max_dialog import _plain_text, _callback, _link
+        from services.max_media_scope import node_attachments, send_attachments
         bot = await max_client(bot_id)
     else:
         token = crypto.decrypt(bot_config.bot_token_enc)
@@ -537,8 +538,8 @@ async def send_bot_reminders(bot_id: int, tasks: list[ScheduledTask]) -> list[di
                         buttons.append([_callback(primary_text, "tariffs")])
                     if manager_url and mode in ("application", "hybrid"):
                         buttons.append([_link(secondary_text if mode == "hybrid" else primary_text, manager_url)])
-                    tokens = await _max_photo_tokens(bot_id, node, strict=True)
-                    await send_max_media(bot, task.lead.telegram_id, _plain_text(content), buttons, tokens)
+                    typed = await node_attachments(bot_id, node, keyboard=bool(buttons))
+                    await send_attachments(bot, task.lead.telegram_id, _plain_text(content), buttons, typed)
                 else:
                     await send_funnel_node_message(
                         bot,

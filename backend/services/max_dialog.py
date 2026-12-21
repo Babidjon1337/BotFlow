@@ -460,6 +460,13 @@ async def handle_update(bot_config, update, http_session):
         return
 
     async def send(text, rows=None, photo_node=None):
+        if getattr(photo_node, "kind", None) in {"message","reminder"} and any(
+            getattr(m,"media_type",None) != "photo" for m in getattr(photo_node,"media_assets",[]) or []
+        ):
+            from services.max_media_scope import node_attachments, send_attachments
+            typed = await node_attachments(bot_config.id, photo_node, keyboard=bool(rows))
+            await send_attachments(api,user["user_id"],text,rows,typed)
+            return
         photos = await _max_photo_tokens(bot_config.id, photo_node) if photo_node else []
         if not photos:
             await api.send_message(user["user_id"], text, buttons=rows)

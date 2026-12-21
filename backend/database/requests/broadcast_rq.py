@@ -133,8 +133,8 @@ def _broadcast_media_query(bot_id, platform, ids):
         MediaAsset.bot_id == bot_id, MediaAsset.node_id == "broadcast", MediaAsset.id.in_(ids)
     )
     if platform == "max":
-        return query.where(MediaAsset.media_type == "photo", MediaAsset.telegram_file_id.like("max:_%"),
-                           MediaAsset.mime_type.in_(("image/jpeg", "image/png")))
+        return query.where(MediaAsset.telegram_file_id.like("max:_%"),
+                           MediaAsset.media_type.in_(("photo","video","audio","document")))
     return query.where(MediaAsset.media_type.in_(("photo", "video")),
                        ~MediaAsset.telegram_file_id.like("max:%"))
 
@@ -202,6 +202,10 @@ async def create_broadcast(
             ).all()
             if {a.id for a in found} != set(asset_uuids) or len(asset_uuids) != len(set(asset_uuids)):
                 raise ValueError("Некоторые медиафайлы не найдены")
+
+        if platform == "max" and asset_uuids:
+            from services.max_media_scope import checked_combo, db_attachment
+            checked_combo([db_attachment(a) for a in found], keyboard=bool(button_data))
 
         broadcast = Broadcast(
             bot_id=bot_id,
