@@ -2,6 +2,7 @@ import type { BotConfig, BotPlatform, BotRevenueDay } from "../types";
 
 export interface ApiBot {
   platform?: BotPlatform;
+  adminIntegrationOwner?: BotConfig["adminIntegrationOwner"];
   id: number | string;
   displayName?: string;
   username?: string | null;
@@ -53,12 +54,17 @@ export function mapRevenueDays(raw: ApiBot["revenue7d"]): BotRevenueDay[] | null
 
 /** Converts the public API representation to the shape consumed by the UI. */
 export function mapApiBot(bot: ApiBot): BotConfig {
+  const owner = bot.adminIntegrationOwner;
   return {
     id: String(bot.id),
     platform: bot.platform ?? "telegram",
+    adminIntegrationOwner: owner && Number.isSafeInteger(owner.id) && owner.id > 0
+      ? { id: owner.id, username: typeof owner.username === "string" ? owner.username : null }
+      : undefined,
     name: bot.displayName || "Без имени",
     username: bot.username || "@unknown",
     status: bot.status === "active" ? "active" : "inactive",
+    isArchived: bot.status === "archived",
     usersCount: bot.usersCount || 0,
     sales: bot.sales || 0,
     revenue: bot.revenue || 0,

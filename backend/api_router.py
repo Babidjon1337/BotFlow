@@ -1941,7 +1941,15 @@ async def create_bot(request: Request, body: BotCreateApiRequest):
 async def get_bot(bot_id: int, request: Request):
     bot = await get_owned_bot(bot_id, request)
     resp = BotApiResponse.from_orm_bot(bot, TG_WEBHOOK_URL, WEBHOOK_URL)
-    return resp.model_dump(by_alias=True)
+    if bot.owner_id == request.state.db_user.id:
+        return resp.model_dump(by_alias=True)
+    # get_owned_bot only allows a non-owner through for an authenticated admin.
+    data = resp.model_dump(by_alias=True, exclude={"token_preview", "payment_credentials_preview"})
+    if bot.status != "archived":
+        data["adminIntegrationOwner"] = {
+            "id": bot.owner_id, "username": getattr(bot.owner, "username", None),
+        }
+    return data
 
 
 @api_router.patch("/api/bots/{bot_id}")
@@ -1949,11 +1957,20 @@ async def get_bot(bot_id: int, request: Request):
 async def update_bot(bot_id: int, request: Request, body: BotUpdateApiRequest):
     bot = await get_owned_bot(bot_id, request)
     current_user = await get_current_user(request)
-    if bot.owner_id != request.state.db_user.id and (
+    managing_client = bot.owner_id != request.state.db_user.id
+    if managing_client and (
         body.token is not None or body.payment_provider is not None or body.payment_creds is not None
     ):
+        if body.token is not None:
+            raise HTTPException(403, "Меняйте токен в разделе «Интеграции» выбранного бота.")
         raise HTTPException(403, "Откройте «Платёжка и токен» в карточке владельца в админке.")
-    return await _apply_bot_update(bot, current_user, request, body)
+    if body.token is not None and bot.status == "archived":
+        raise HTTPException(409, "Бот находится в архиве. Его токен не меняется.")
+    data = await _apply_bot_update(bot, current_user, request, body)
+    if managing_client:
+        data.pop("tokenPreview", None)
+        data.pop("paymentCredentialsPreview", None)
+    return data
 
 
 ADMIN_CASHIER_HISTORY_MESSAGE = (

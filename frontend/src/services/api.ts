@@ -5,6 +5,7 @@ export type SubscriptionStatus = "none" | "active" | "expired";
 
 export interface MaxConnectionResult {
   connected: boolean;
+  botId: number;
   maxBotId: string | null;
   username?: string | null;
   botUrl?: string | null;

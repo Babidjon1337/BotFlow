@@ -74,6 +74,8 @@ export interface BotRevenueDay {
 
 export interface BotConfig {
   platform?: BotPlatform;
+  adminIntegrationOwner?: { id: number; username?: string | null };
+  isArchived?: boolean;
   id: string;
   name: string;
   username: string;

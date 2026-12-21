@@ -158,7 +158,7 @@ export function AppStateProvider({ children }: { children: ReactNode }) {
           try {
             const { apiService } = await import('../services/api');
             const apiBot = await apiService.getBot(savedBotId);
-            if (apiBot) {
+            if (String(apiBot.id) === savedBotId) {
               restoredBot = mapApiBot(apiBot);
             }
           } catch (e) {
@@ -166,6 +166,7 @@ export function AppStateProvider({ children }: { children: ReactNode }) {
           }
         }
 
+        if (cancelled) return;
         if (!restoredBot && mappedBots.length > 0) {
           restoredBot = mappedBots[0];
         }
@@ -273,6 +274,7 @@ export function AppStateProvider({ children }: { children: ReactNode }) {
     discardDirty = false,
   ): Promise<BotSelectionResult> => {
     const currentBotId = appState.activeBot?.id;
+    if (botSelectionInProgressRef.current) return { status: 'busy' };
     if (currentBotId === botId) {
       if (discardDirty || funnelLoadState.botId !== botId || funnelLoadState.status !== 'ready') {
         await loadActiveBotFunnel(botId);
@@ -283,25 +285,24 @@ export function AppStateProvider({ children }: { children: ReactNode }) {
     if (funnelLoadState.botId === currentBotId && funnelLoadState.status === 'loading') {
       return { status: 'busy' };
     }
-    if (botSelectionInProgressRef.current) return { status: 'busy' };
-
-    let targetBot = appState.bots.find(bot => bot.id === botId);
-    let isForeignBot = false;
-    if (!targetBot) {
-      try {
-        const { apiService } = await import('../services/api');
-        const apiBot = await apiService.getBot(botId);
-        targetBot = mapApiBot(apiBot);
-        isForeignBot = true;
-      } catch {
-        return { status: 'error', message: 'Выбранный бот больше недоступен.' };
-      }
-    }
-
     botSelectionInProgressRef.current = true;
     setSwitchingBotId(botId);
     const sourceRevision = funnelRevisionRef.current;
     try {
+      let targetBot = appState.bots.find(bot => bot.id === botId);
+      const isForeignBot = !targetBot;
+      if (!targetBot) {
+        try {
+          const { apiService } = await import('../services/api');
+          const apiBot = await apiService.getBot(botId);
+          if (String(apiBot.id) !== botId) {
+            return { status: 'error', message: 'Выбранный бот больше недоступен.' };
+          }
+          targetBot = mapApiBot(apiBot);
+        } catch {
+          return { status: 'error', message: 'Выбранный бот больше недоступен.' };
+        }
+      }
       const nextBlocks = await fetchFunnelNodes(botId);
       if (funnelRevisionRef.current !== sourceRevision) {
         return {

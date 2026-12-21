@@ -13,7 +13,7 @@ from services.security import crypto
 async def test_max_connection_registers_webhook_and_hides_credentials(monkeypatch):
     async def get_owned_bot(bot_id, request):
         request.state.db_user = SimpleNamespace(id=12)
-        return SimpleNamespace(owner_id=12, platform="max", status="draft", tg_bot_id=None, bot_token_enc=None)
+        return SimpleNamespace(id=bot_id, owner_id=12, platform="max", status="draft", tg_bot_id=None, bot_token_enc=None)
 
     api = SimpleNamespace(
         get_me=AsyncMock(return_value={"user_id": 9223372036854775807, "is_bot": True}),
@@ -39,7 +39,8 @@ async def test_max_connection_registers_webhook_and_hides_credentials(monkeypatc
         response = await client.post("/api/bots/3/max", json={"token": "bot-token"})
 
     assert response.status_code == 200
-    assert response.json() == {"connected": True, "maxBotId": "9223372036854775807"}
+    assert response.json() == {"connected": True, "botId": 3, "maxBotId": "9223372036854775807",
+                               "username": None, "botUrl": None}
     url, secret, updates = api.set_webhook.await_args.args
     assert url == "https://hooks.example/webhook/max/3"
     assert secret and secret != "bot-token"

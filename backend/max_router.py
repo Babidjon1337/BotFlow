@@ -38,6 +38,7 @@ class MaxConnectionResponse(BaseModel):
 
 
 class MaxConnectionResult(MaxConnectionResponse):
+    botId: int
     username: str | None
     botUrl: str | None
 
@@ -155,7 +156,7 @@ async def _connect_max(
     if connection is None:
         raise HTTPException(404, MAX_WORKSPACE_UNAVAILABLE)
     return MaxConnectionResult(
-        connected=True, maxBotId=str(connection.max_bot_id), username=username,
+        connected=True, botId=bot_id, maxBotId=str(connection.max_bot_id), username=username,
         botUrl=f"https://max.ru/{quote(username, safe='')}" if username else None,
     )
 

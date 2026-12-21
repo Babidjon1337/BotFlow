@@ -47,7 +47,8 @@ async function check(browser, width, height, admin) {
     if (p === "/api/bots/300" && req.method() === "GET") return json(telegram);
     if (p === "/api/bots/401" && req.method() === "GET") {
       reads++;
-      return successfulConnection ? json({ detail: "Бот не найден" }, 404) : json(max);
+      return successfulConnection ? json({ detail: "Бот не найден" }, 404)
+        : json({ ...max, adminIntegrationOwner: { id: owner.id, username: owner.username } });
     }
     if (/^\/api\/bots\/(300|401)\/funnel$/.test(p)) return json({ version: 2, nodes: [], funnelComplete: false });
     if (p === "/api/billing/status") return json(user(admin));
@@ -62,7 +63,7 @@ async function check(browser, width, height, admin) {
       assert.deepEqual(req.postDataJSON(), { token: maxToken });
       if (calls.length === 1) return json({ detail: "Токен MAX недействителен. Скопируйте действующий токен из настроек бота." }, 400);
       successfulConnection = true;
-      return json({ connected: true, maxBotId: "987654", username: "fixture_bot", botUrl: "https://max.ru/fixture_bot" });
+      return json({ connected: true, botId: max.id, maxBotId: "987654", username: "fixture_bot", botUrl: "https://max.ru/fixture_bot" });
     }
     if (p === target && req.method() === "PATCH") {
       calls.push(p);
@@ -84,7 +85,7 @@ async function check(browser, width, height, admin) {
       const botRow = page.locator("article").filter({ has: page.getByRole("heading", { name: max.displayName, exact: true }) });
       await botRow.getByRole("button", { name: "Дополнительные действия" }).click();
       await botRow.getByRole("button", { name: "Платёжка и токен" }).click();
-      await page.getByText("Вы настраиваете бота «MAX клиента» как администратор. Изменения попадут в журнал.", { exact: true }).waitFor();
+      await page.getByText(/Владелец: @test_owner/).waitFor();
     }
     const card = page.getByRole("region", { name: "MAX", exact: true });
     const originalReads = reads;

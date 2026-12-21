@@ -64,7 +64,7 @@ async def test_admin_can_connect_the_exact_users_max_bot_without_becoming_its_ow
     assert not seen
 
     attached = want(await qa.api.post(scoped+"/max", headers=headers(ADMIN), json=payload))
-    assert attached == {"connected": True, "maxBotId": "467826", "username": "synthetic_max_bot",
+    assert attached == {"connected": True, "botId": first["id"], "maxBotId": "467826", "username": "synthetic_max_bot",
                         "botUrl": "https://max.ru/synthetic_max_bot"}
     assert seen == [("GET", "/me"), ("POST", "/subscriptions")]
     assert want(await qa.api.get(ordinary, headers=headers(OWNER)))["connected"]

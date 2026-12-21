@@ -122,7 +122,7 @@ async def test_max_connection_webhook_isolation_and_chat_registration(qa, monkey
     want(await qa.api.post(url, headers=h, json={"token": "not v"}), 400)
     assert not want(await qa.api.get(url,headers=h))["connected"]
     assert want(await qa.api.post(url, headers=h, json={"token": "fake"})) == {
-        "connected": True, "maxBotId": "456789", "username": "fake_max", "botUrl": "https://max.ru/fake_max",
+        "connected": True, "botId": m["id"], "maxBotId": "456789", "username": "fake_max", "botUrl": "https://max.ru/fake_max",
     }
     assert memo["url"].endswith(f"/webhook/max/{m['id']}")
     w = f"/webhook/max/{m['id']}"

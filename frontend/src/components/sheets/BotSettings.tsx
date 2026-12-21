@@ -331,7 +331,7 @@ export const BotSettings = ({ appState, onClose, onSave }: BotSettingsProps) => 
 
                   {isForeignBot && (
                     <p className="text-[13px] text-[var(--color-foreground-secondary)]">
-                      Токен и касса клиента меняются через «Платёжка и токен» в карточке владельца в админке.
+                      Токен клиента меняется в разделе «Интеграции» его бота.
                     </p>
                   )}
                   {!isForeignBot && activeBot?.platform !== 'max' && <div className="space-y-2">

@@ -183,13 +183,13 @@ export function AdminStats() {
   const handleEditFunnel = useCallback(
     async (bot: AdminBot) => {
       try {
-        setAdminOrigin(true);
         const result = await selectBot(String(bot.id), true);
-        if (result.status === "error") {
+        if (result.status !== "selected") {
           setToastType("error");
-          setToastMessage(result.message || "Не удалось открыть воронку бота.");
+          setToastMessage(result.status === "error" ? result.message : "Дождитесь загрузки текущего бота.");
           return;
         }
+        setAdminOrigin(true);
         setActiveTab("build");
         setToastType("success");
         setToastMessage(`Открыт сценарий бота «${bot.display_name}».`);
@@ -231,13 +231,13 @@ export function AdminStats() {
   const handleOpenBotWorkspace = useCallback(
     async (bot: AdminBot) => {
       try {
-        setAdminOrigin(true);
         const result = await selectBot(String(bot.id), true);
-        if (result.status === "error") {
+        if (result.status !== "selected") {
           setToastType("error");
-          setToastMessage(result.message || "Не удалось открыть воркспейс бота.");
+          setToastMessage(result.status === "error" ? result.message : "Дождитесь загрузки текущего бота.");
           return;
         }
+        setAdminOrigin(true);
         setActiveTab("home");
         setToastType("success");
         setToastMessage(`Открыт воркспейс бота «${bot.display_name}».`);
@@ -252,13 +252,13 @@ export function AdminStats() {
   const handleOpenBotSettings = useCallback(
     async (bot: AdminBot) => {
       try {
-        setAdminOrigin(true);
         const result = await selectBot(String(bot.id), true);
-        if (result.status === "error") {
+        if (result.status !== "selected") {
           setToastType("error");
-          setToastMessage(result.message || "Не удалось открыть настройки бота.");
+          setToastMessage(result.status === "error" ? result.message : "Дождитесь загрузки текущего бота.");
           return;
         }
+        setAdminOrigin(true);
         setActiveTab("build");
         setSheet("bot_settings");
       } catch {
