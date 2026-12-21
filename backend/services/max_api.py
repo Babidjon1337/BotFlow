@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import asyncio
 import os
 import ssl
 from typing import Any, Iterable, Literal
 from urllib.parse import quote, urlsplit
 
 import httpx
+
+from services import max_media_upload
 
 
 MAX_API_BASE_URL = "https://platform-api2.max.ru"
@@ -64,6 +67,7 @@ class MaxAPI:
         base_url: str = MAX_API_BASE_URL,
         timeout: float = 10.0,
         client: httpx.AsyncClient | None = None,
+        upload_transport: httpx.AsyncBaseTransport | None = None,
     ) -> None:
         if not token or not token.strip():
             raise ValueError("MAX API token is required")
@@ -71,6 +75,7 @@ class MaxAPI:
         self._base_url = base_url.rstrip("/")
         self._timeout = timeout
         self._client = client
+        self._upload_transport = upload_transport
 
     async def get_me(self) -> dict[str, Any]:
         """Return bot identity from GET /me."""
@@ -119,6 +124,20 @@ class MaxAPI:
             raise MaxAPIError("MAX did not return an image token", status_code=response.status_code)
         return tokens[0]
 
+    async def upload_media(self, kind: str, data: bytes, filename: str, content_type: str) -> str:
+        """Get a reusable token, without sending to a chat or keeping original bytes."""
+        if self._base_url != MAX_API_BASE_URL:
+            raise MaxAPIError("Native media requires the official MAX API")
+        mime = await asyncio.to_thread(max_media_upload.validate_media, kind, data, filename, content_type)
+        try:
+            ticket = await self._request("POST", "/uploads", params={"type": kind})
+            return await max_media_upload.complete_upload(
+                kind, ticket, data, filename, mime, transport=self._upload_transport
+            )
+        except (ValueError, RecursionError, MaxAPIError, httpx.HTTPError):
+            # Providers may echo credentials, filename, or signed query in errors.
+            raise MaxAPIError("MAX did not confirm the media upload") from None
+
     async def send_message(
         self,
         user_id: int,
@@ -127,18 +146,35 @@ class MaxAPI:
         *,
         format: str | None = None,
         image_tokens: list[str] | None = None,
+        media_tokens: list[tuple[str, str]] | None = None,
     ) -> dict[str, Any]:
-        body: dict[str, Any] = {} if not text and image_tokens else {"text": text}
+        body: dict[str, Any] = {} if not text and (image_tokens or media_tokens) else {"text": text}
         if format is not None:
             body["format"] = format
         attachments = [
             {"type": "image", "payload": {"token": token}} for token in (image_tokens or [])
         ]
+        if media_tokens:
+            if self._base_url != MAX_API_BASE_URL:
+                raise MaxAPIError("Native media requires the official MAX API")
+            attachments = max_media_upload.attachments_for(
+                [*(("image", token) for token in (image_tokens or [])), *media_tokens], bool(buttons)
+            )
         if buttons:
             attachments.append({"type": "inline_keyboard", "payload": {"buttons": buttons}})
         if attachments:
             body["attachments"] = attachments
-        return await self._request("POST", "/messages", params={"user_id": int(user_id)}, json=body)
+        try:
+            return await self._request("POST", "/messages", params={"user_id": int(user_id)}, json=body)
+        except MaxAPIError as exc:
+            if not media_tokens:
+                raise
+            raise MaxAPIError("MAX rejected the media message", status_code=exc.status_code,
+                              code=exc.code if exc.code == "attachment.not.ready" else None) from None
+        except httpx.HTTPError:
+            if not media_tokens:
+                raise
+            raise MaxAPIError("MAX media delivery could not be confirmed") from None
 
     async def answer_callback(self, callback_id: str) -> dict[str, Any]:
         return await self._request(
