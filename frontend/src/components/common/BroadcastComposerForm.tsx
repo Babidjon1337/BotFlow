@@ -46,6 +46,7 @@ export type PendingMedia = {
 };
 
 interface BroadcastComposerFormProps {
+  cancelDispatch?: AbortSignal;
   botId: string;
   platform: BotPlatform;
   counts: AudienceSummary | null;
@@ -119,9 +120,11 @@ export function BroadcastComposerForm({
   mediaReady,
   tariffs = [],
   idPrefix = 'broadcast',
+  cancelDispatch,
 }: BroadcastComposerFormProps) {
   const { showAlert } = useAlert();
   const mounted = useRef(true);
+  const submitting = useRef(false);
   const uploadedRefs = useRef(new WeakMap<File, string>());
   const objectUrls = useRef(new Set<string>());
   useEffect(() => {
@@ -265,7 +268,8 @@ export function BroadcastComposerForm({
   };
 
   const submit = async () => {
-    if (isSubmitting) return;
+    const live = () => mounted.current && !cancelDispatch?.aborted;
+    if (submitting.current || !live()) return;
     if (scheduleMode === 'later') {
       const scheduleIssue = validateSchedule(scheduleAt);
       if (scheduleIssue) {
@@ -274,6 +278,7 @@ export function BroadcastComposerForm({
       }
     }
     if (!isValid) return;
+    submitting.current = true;
     setIsSubmitting(true);
     try {
       const finalAssetIds = [...assetIds];
@@ -283,22 +288,23 @@ export function BroadcastComposerForm({
           const cached = isMax && uploadedRefs.current.get(item.file);
           if (cached) { finalAssetIds.push(cached); continue; }
           const uploaded = await apiService.uploadBotMedia(botId, 'broadcast', item.file);
-          if (!mounted.current) return;
+          if (!live()) return;
           if (isMax) uploadedRefs.current.set(item.file, uploaded.id);
           finalAssetIds.push(uploaded.id);
         }
       }
+      if (!live()) return;
       await apiService.createBroadcast(botId, trimmed, audience, {
         scheduledAt: scheduledIso ?? undefined,
         mediaAssetIds: finalAssetIds,
         button: buildButton(),
       });
-      if (!mounted.current) return;
+      if (!live()) return;
       pendingFiles.forEach((item) => { URL.revokeObjectURL(item.url); objectUrls.current.delete(item.url); });
       setText(''); setAssetIds([]); setPendingFiles([]);
       onCreated(scheduledIso);
     } catch (error) {
-      if (!mounted.current) return;
+      if (!live()) return;
       showAlert({
         type: 'danger',
         title: 'Не удалось создать рассылку',
@@ -306,7 +312,8 @@ export function BroadcastComposerForm({
           error instanceof Error ? error.message : 'Попробуйте ещё раз позже',
       });
     } finally {
-      if (mounted.current) setIsSubmitting(false);
+      submitting.current = false;
+      if (live()) setIsSubmitting(false);
     }
   };
 

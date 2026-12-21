@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import { motion } from 'framer-motion';
 import { X, ArrowLeft } from 'lucide-react';
 import { BroadcastComposerForm, type BroadcastTariffOption } from '../common/BroadcastComposerForm';
@@ -27,11 +28,15 @@ export const BroadcastComposerSheet = ({
   onClose,
   onCreated,
 }: BroadcastComposerSheetProps) => {
+  // AnimatePresence keeps the form alive during exit. Invalidate pending uploads
+  // synchronously on Close, before the original form is unmounted.
+  const [dispatch] = useState(() => new AbortController());
+  const close = () => { dispatch.abort(); onClose(); };
   return (
     <div
       className="fixed inset-0 z-[140] flex flex-col bg-background sm:bg-black/60 sm:items-center sm:justify-center sm:p-4 backdrop-blur-xs"
       onClick={(e) => {
-        if (e.target === e.currentTarget) onClose();
+        if (e.target === e.currentTarget) close();
       }}
     >
       <motion.div
@@ -48,7 +53,7 @@ export const BroadcastComposerSheet = ({
           <div className="flex items-center gap-2 min-w-0">
             <button
               type="button"
-              onClick={onClose}
+              onClick={close}
               className="flex items-center gap-1 text-sm font-medium text-fg-secondary hover:text-foreground sm:hidden -ml-1 pr-1.5"
             >
               <ArrowLeft className="size-5" />
@@ -68,7 +73,7 @@ export const BroadcastComposerSheet = ({
           </div>
           <button
             type="button"
-            onClick={onClose}
+            onClick={close}
             aria-label="Закрыть"
             className="hidden sm:flex size-8 shrink-0 items-center justify-center rounded-full text-fg-secondary transition-colors hover:bg-muted hover:text-foreground"
           >
@@ -80,6 +85,7 @@ export const BroadcastComposerSheet = ({
           <BroadcastComposerForm
             botId={botId}
             platform={platform}
+            cancelDispatch={dispatch.signal}
             counts={counts}
             onCreated={onCreated}
             mediaReady={mediaReady}
