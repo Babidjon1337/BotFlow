@@ -2545,6 +2545,35 @@ async def get_tariff_deliverable_file_endpoint(
     return FileResponse(path=file_path, filename=safe_filename)
 
 
+async def _owned_tariff_assets(bot, items):
+    """Only keep opaque refs issued by this bot. Never accept a client-supplied media location."""
+    from database.requests.media_rq import get_bot_media_asset
+
+    if items is None:
+        return None
+    if len(items) > 10:
+        raise HTTPException(422, "Можно прикрепить до 10 файлов.")
+    result, seen = [], set()
+    for item in items:
+        try:
+            asset_id = UUID(str(item.get("mediaAssetId") or item.get("media_asset_id")))
+        except (TypeError, ValueError):
+            raise HTTPException(422, "Загрузите вложение тарифа заново.") from None
+        asset = await get_bot_media_asset(bot.id, asset_id)
+        if not asset or not asset.node_id.startswith(("tariff:", "payment:tariff:")):
+            raise HTTPException(422, "Вложение тарифа недоступно для этого бота.")
+        if asset_id in seen:
+            continue
+        seen.add(asset_id)
+        max_ref = asset.telegram_file_id.startswith("max:")
+        if max_ref != (bot.platform == "max") or (max_ref and asset.media_type != "photo"):
+            raise HTTPException(422, "Загрузите вложение для выбранного мессенджера.")
+        result.append({"mediaAssetId": str(asset.id), "mediaType": asset.media_type,
+                       "mediaFileId": f"max:{asset.id}" if max_ref else asset.telegram_file_id,
+                       "fileName": asset.file_name})
+    return result
+
+
 @api_router.post("/api/bots/{bot_id}/tariffs", response_model=TariffApiResponse)
 async def create_tariff_endpoint(
     bot_id: int,
@@ -2552,7 +2581,7 @@ async def create_tariff_endpoint(
     body: TariffCreateRequest,
 ):
     """Create a new tariff belonging to the user's bot."""
-    await get_owned_bot(bot_id, request)
+    bot = await get_owned_bot(bot_id, request)
 
     deliverables_data = [d.model_dump(by_alias=True) for d in body.deliverables]
     tariff = await create_tariff(
@@ -2568,7 +2597,7 @@ async def create_tariff_endpoint(
         button_text=body.button_text,
         is_active=body.is_active,
         deliverables=deliverables_data,
-        media_assets=body.media_assets,
+        media_assets=await _owned_tariff_assets(bot, body.media_assets),
     )
     return TariffApiResponse.from_orm_tariff(tariff).model_dump(by_alias=True)
 
@@ -2602,7 +2631,7 @@ async def update_tariff_endpoint(
     body: TariffUpdateRequest,
 ):
     """Update a tariff, ensuring it belongs to the user's bot."""
-    await get_owned_bot(bot_id, request)
+    bot = await get_owned_bot(bot_id, request)
     tariff = await get_tariff_by_id(tariff_id)
     if not tariff or tariff.bot_id != bot_id:
         raise HTTPException(status_code=404, detail="Тариф не найден")
@@ -2626,13 +2655,13 @@ async def update_tariff_endpoint(
         button_text=body.button_text,
         is_active=body.is_active,
         deliverables=deliverables_data,
-        media_assets=body.media_assets,
+        media_assets=await _owned_tariff_assets(bot, body.media_assets),
     )
     if not updated:
         raise HTTPException(status_code=404, detail="Тариф не найден")
 
     try:
-        await sync_tariff_to_funnel(bot_id, updated)
+        await sync_tariff_to_funnel(bot_id, updated, replace_offer_media=body.media_assets is not None)
     except Exception as exc:
         logger.warning("Не удалось синхронизировать тариф с воронкой: %s", exc)
 
@@ -2778,6 +2807,15 @@ async def sync_bot_media(bot_id: int, request: Request):
     }
 
 
+async def _check_tariff_upload_target(bot, node_id):
+    target_id = node_id.removeprefix("payment:tariff:") if node_id.startswith("payment:tariff:") else node_id.removeprefix("tariff:")
+    if target_id == "new":
+        return
+    tariff = await get_tariff_by_id(target_id)
+    if not tariff or tariff.bot_id != bot.id:
+        raise HTTPException(404, "Тариф не найден.")
+
+
 @api_router.post("/api/bots/{bot_id}/media")
 async def upload_bot_media(
     bot_id: int,
@@ -2826,28 +2864,33 @@ async def upload_bot_media(
             status_code=415,
             detail="В рассылке можно отправить только фото или видео.",
         )
-    schema = dict(bot.funnel_schema or {})
-    nodes = list(schema.get("nodes") or [])
-    target_node = (
-        None
-        if is_broadcast_media
-        else next((node for node in nodes if node.get("id") == node_id), None)
-    )
-    target_tariff_id: str | None = None
-    is_tariff_media = (
-        not is_broadcast_media
-        and target_node is None
-        and (node_id.startswith("payment:tariff:") or node_id.startswith("tariff:"))
-    )
+    # Tariff uploads are drafts. Persist the selection only on tariff Save, never on upload.
+    is_tariff_media = node_id.startswith(("tariff:", "payment:tariff:"))
     if is_tariff_media:
-        target_tariff_id = node_id.removeprefix("payment:tariff:").removeprefix("tariff:")
-
-    if not is_broadcast_media and target_node is None and target_tariff_id is None:
-        raise HTTPException(status_code=404, detail="Блок воронки не найден")
-    if is_max and (node_id not in {"start", "node_start", "payment"} or media_type != "photo"):
-        raise HTTPException(
-            status_code=415, detail="MAX: можно загрузить фото в приветствие или блок оплаты."
+        await _check_tariff_upload_target(bot, node_id)
+        if is_max:
+            if media_type != "photo":
+                raise HTTPException(415, "MAX: выберите фото JPG или PNG.")
+            payload = await file.read(10 * 1024 * 1024 + 1)
+            if not payload or len(payload) > 10 * 1024 * 1024:
+                raise HTTPException(413, "MAX: фото должно быть не больше 10 МБ.")
+            current, asset, ref = await _store_max_photo(bot, node_id, payload, file)
+            await _check_tariff_upload_target(current, node_id)
+            return {"id": str(asset.id), "nodeId": node_id, "mediaType": "photo", "fileId": ref}
+    else:
+        schema = dict(bot.funnel_schema or {})
+        nodes = list(schema.get("nodes") or [])
+        target_node = (
+            None
+            if is_broadcast_media
+            else next((node for node in nodes if node.get("id") == node_id), None)
         )
+        if not is_broadcast_media and target_node is None:
+            raise HTTPException(status_code=404, detail="Блок воронки не найден")
+        if is_max and (node_id not in {"start", "node_start", "payment"} or media_type != "photo"):
+            raise HTTPException(
+                status_code=415, detail="MAX: можно загрузить фото в приветствие или блок оплаты."
+            )
     payload = await file.read((10 if is_max else 50) * 1024 * 1024 + 1)
     if is_max and (not payload or len(payload) > 10 * 1024 * 1024):
         raise HTTPException(status_code=413, detail="MAX: фото должно быть не больше 10 МБ.")
@@ -2968,28 +3011,14 @@ async def upload_bot_media(
             detail="Токен или настройки бота изменились во время загрузки. Повторите загрузку файла.",
         )
 
+    if is_tariff_media:
+        await _check_tariff_upload_target(current_bot, node_id)
     current_schema = dict(current_bot.funnel_schema or {})
     current_nodes = list(current_schema.get("nodes") or [])
-    current_node = (
-        None
-        if is_broadcast_media
-        else next((node for node in current_nodes if node.get("id") == node_id), None)
+    current_node = None if is_broadcast_media or is_tariff_media else next(
+        (node for node in current_nodes if isinstance(node, dict) and node.get("id") == node_id), None
     )
-    current_payment_node = next(
-        (node for node in current_nodes if node.get("id") == "payment"), None
-    )
-    current_tariff = None
-    if target_tariff_id and isinstance(current_payment_node, dict):
-        current_tariff = next(
-            (
-                tariff
-                for tariff in (current_payment_node.get("tariffs") or [])
-                if isinstance(tariff, dict)
-                and str(tariff.get("id")) == target_tariff_id
-            ),
-            None,
-        )
-    if not is_broadcast_media and not is_tariff_media and current_node is None and current_tariff is None:
+    if not is_broadcast_media and not is_tariff_media and current_node is None:
         raise HTTPException(
             status_code=409,
             detail="Воронка была изменена. Обновите страницу и повторите загрузку.",
@@ -3018,7 +3047,7 @@ async def upload_bot_media(
             logger.warning("Не удалось сохранить thumbnail для %s: %s", asset.id, err)
 
     # Медиа рассылки не пишется в воронку: рассылка ссылается на ассет по id.
-    if is_broadcast_media:
+    if is_broadcast_media or is_tariff_media:
         return {
             "id": str(asset.id),
             "nodeId": node_id,
@@ -3026,51 +3055,7 @@ async def upload_bot_media(
             "fileId": telegram_file_id,
         }
 
-    media_target = current_tariff if current_tariff is not None else current_node
-    if is_tariff_media:
-        if target_tariff_id:
-            try:
-                from database.requests.tariff_rq import get_tariff_by_id, update_tariff
-                db_tariff = await get_tariff_by_id(target_tariff_id)
-                if db_tariff:
-                    existing_assets = list(getattr(db_tariff, "media_assets", []) or [])
-                    new_asset_entry = {
-                        "mediaFileId": telegram_file_id,
-                        "mediaAssetId": str(asset.id),
-                        "mediaType": media_type,
-                        "fileName": file.filename,
-                        **({"thumbnailFileId": thumbnail_file_id} if thumbnail_file_id else {}),
-                    }
-                    merged_assets = [a for a in existing_assets if isinstance(a, dict) and str(a.get("mediaAssetId")) != str(asset.id)]
-                    merged_assets.append(new_asset_entry)
-                    await update_tariff(
-                        db_tariff.id,
-                        media_assets=merged_assets[-10:],
-                        media_file_id=telegram_file_id,
-                        media_asset_id=str(asset.id),
-                        media_type=media_type,
-                    )
-            except Exception as e:
-                logger.debug("Could not link media to db tariff: %s", e)
-
-        if media_target is None:
-            return {
-                "id": str(asset.id),
-                "nodeId": node_id,
-                "mediaType": media_type,
-                "fileId": telegram_file_id,
-                "fileName": file.filename,
-                "mediaAssets": merged_assets[-10:] if 'merged_assets' in locals() and merged_assets else [
-                    {
-                        "mediaFileId": telegram_file_id,
-                        "mediaAssetId": str(asset.id),
-                        "mediaType": media_type,
-                        "fileName": file.filename,
-                        **({"thumbnailFileId": thumbnail_file_id} if thumbnail_file_id else {}),
-                    }
-                ],
-            }
-
+    media_target = current_node
     assert media_target is not None
 
     existing_asset_id = media_target.get("mediaAssetId")
@@ -3200,6 +3185,9 @@ async def create_large_media_session(bot_id: int, request: Request):
     node_id = (body.get("node_id") or "").strip()
     if not node_id:
         raise HTTPException(status_code=422, detail="node_id обязателен")
+
+    if node_id.startswith(("tariff:", "payment:tariff:")):
+        await _check_tariff_upload_target(bot, node_id)
 
     bot_username = (bot.username or "").lstrip("@")
     tg_bot_id = bot.tg_bot_id or 0

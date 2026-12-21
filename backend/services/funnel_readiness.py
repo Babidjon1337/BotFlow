@@ -170,11 +170,9 @@ def evaluate_funnel_readiness(
                 + _visible_length(tariff.get("description"))
                 + INVOICE_PRICE_RESERVE_CHARACTERS
             )
-            invoice_max_length = (
-                MAX_MEDIA_CAPTION_CHARACTERS
-                if tariff.get("mediaFileId") or tariff.get("media_file_id")
-                else MAX_MESSAGE_CHARACTERS
-            )
+            # MAX attaches a photo to a message (4000 chars). Telegram sends the photo
+            # separately if the full offer exceeds its 1024-character caption.
+            invoice_max_length = 4000 if platform == "max" else MAX_MESSAGE_CHARACTERS
             if invoice_length > invoice_max_length:
                 reasons.append(
                     f"Сократите текст счёта или описание: {label} не помещается в сообщение "

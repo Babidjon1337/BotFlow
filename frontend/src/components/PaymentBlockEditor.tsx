@@ -254,7 +254,7 @@ export const PaymentBlockEditor: React.FC<PaymentBlockEditorProps> = ({
         }
       }
     } catch (err) {
-      console.error('Error saving tariff via API:', err);
+      throw err; // Do not publish a local-only tariff when the server rejects an attachment.
     }
 
     setCatalogTariffs((prev) => {

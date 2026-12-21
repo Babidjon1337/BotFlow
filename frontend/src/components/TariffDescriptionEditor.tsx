@@ -19,6 +19,8 @@ export interface TariffDescriptionEditorProps {
   onRemoveMedia?: (assetId?: string) => void;
   onReorderMedia?: (newAssets: import("../types").NodeMediaAsset[]) => void;
   mediaHint?: string;
+  maxPhotosOnly?: boolean;
+  mediaButtonLabel?: string;
 }
 
 /**
@@ -41,6 +43,7 @@ export function TariffDescriptionEditor({
   onUploadLargeMedia,
   onRemoveMedia,
   onReorderMedia,
+  maxPhotosOnly, mediaButtonLabel,
   mediaHint = "Клиент увидит фото или видео над описанием тарифа",
 }: TariffDescriptionEditorProps) {
   return (
@@ -61,6 +64,8 @@ export function TariffDescriptionEditor({
       onRemoveMedia={onRemoveMedia}
       onReorderMedia={onReorderMedia}
       mediaHint={mediaHint}
+      maxPhotosOnly={maxPhotosOnly}
+      mediaButtonLabel={mediaButtonLabel}
       minHeight="min-h-[88px]"
       maxHeight="max-h-[300px]"
     />

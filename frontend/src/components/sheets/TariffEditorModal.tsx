@@ -248,6 +248,7 @@ function TariffEditorForm({
     price?: string;
     oldPrice?: string;
   }>({});
+  const [pendingMedia, setPendingMedia] = useState(0);
   const [isSubmitting, setIsSubmitting] = useState(false);
 
   // Close on Escape key
@@ -428,7 +429,8 @@ function TariffEditorForm({
         nodeId: string;
         mediaAssets: Array<{ mediaAssetId: string; mediaFileId: string; mediaType: 'photo' | 'video' | 'document' }>;
       }>('media:upload_completed', (data) => {
-        if (data?.mediaAssets?.length) {
+        if (data.sessionId !== session.sessionId || data.nodeId !== `tariff:${tariffId}`) return;
+        if (data.mediaAssets?.length) {
           isDone = true;
           applyAssets(data.mediaAssets);
         }
@@ -439,6 +441,7 @@ function TariffEditorForm({
       const pollTimer = setInterval(async () => {
         if (isDone || attempts > 10) {
           clearInterval(pollTimer);
+          unsub();
           return;
         }
         attempts += 1;
@@ -461,6 +464,10 @@ function TariffEditorForm({
 
   const handleUploadTariffMedia = useCallback(async (file: File) => {
     if (!botId) return;
+    if (isMax && (!/\.(?:jpe?g|png)$/i.test(file.name) || !file.size || file.size > 10 * 1024 * 1024)) {
+      setFormError('Для MAX выберите фото JPG или PNG до 10 МБ.');
+      return;
+    }
     const val = validateMediaFile(file);
     if (!val.valid) {
       setFormError(val.error || 'Недопустимый формат файла');
@@ -470,6 +477,7 @@ function TariffEditorForm({
       void handleUploadLargeMedia(file);
       return;
     }
+    setPendingMedia(n => n + 1);
     try {
       const tariffId = tariff?.id || 'new';
       const media = await apiService.uploadBotMedia(
@@ -507,13 +515,15 @@ function TariffEditorForm({
       });
       setFormError(null);
     } catch (err: any) {
-      if (file.size > 20 * 1024 * 1024 || (err?.message && /размер|слишком|large|413|entity too large/i.test(err.message))) {
+      if (!isMax && (file.size > 20 * 1024 * 1024 || /размер|слишком|large|413|entity too large/i.test(err?.message || ""))) {
         void handleUploadLargeMedia(file);
         return;
       }
       setFormError(err instanceof Error ? err.message : 'Не удалось загрузить медиа');
+    } finally {
+      setPendingMedia(n => n - 1);
     }
-  }, [botId, tariff?.id]);
+  }, [botId, tariff?.id, isMax]);
 
   useEffect(() => {
     const handleGlobalPaste = async (e: ClipboardEvent) => {
@@ -763,9 +773,9 @@ function TariffEditorForm({
           <div className="space-y-1.5">
             <label className="block text-sm font-semibold text-foreground">
               Описание тарифа{' '}
-              {!isMax && <span className="text-xs font-normal text-fg-tertiary">
-                (форматирование Telegram + фото или видео)
-              </span>}
+              <span className="text-xs font-normal text-fg-tertiary">
+                {isMax ? "(можно добавить фото)" : "(можно добавить фото или видео)"}
+              </span>
             </label>
             <TariffDescriptionEditor
               value={description}
@@ -775,13 +785,15 @@ function TariffEditorForm({
               mediaAssetId={mediaAssetId}
               mediaType={mediaType}
               mediaAssets={mediaAssets}
-              onUploadMedia={isMax ? undefined : handleUploadTariffMedia}
+              onUploadMedia={handleUploadTariffMedia}
+              maxPhotosOnly={isMax}
+              mediaButtonLabel="Фото тарифа"
               onUploadLargeMedia={isMax ? undefined : handleUploadLargeMedia}
               onRemoveMedia={handleRemoveMedia}
               onReorderMedia={handleReorderMedia}
               placeholder="Опишите, что входит в тариф..."
               helperText={`Клиент увидит описание при выборе тарифа в ${platformLabel}`}
-              mediaHint="Фото или видео над описанием тарифа в Telegram"
+              mediaHint={isMax ? "Фото до оплаты · JPG или PNG до 10 МБ" : "Фото или видео в предложении до оплаты"}
             />
           </div>
 
@@ -1128,7 +1140,7 @@ function TariffEditorForm({
           <button
             type="button"
             onClick={handleSubmit}
-            disabled={isSubmitting}
+            disabled={isSubmitting || pendingMedia > 0}
             className="inline-flex h-10 w-full sm:w-auto items-center justify-center gap-2 rounded-xl bg-primary px-5 text-xs font-semibold text-white shadow-xs transition-colors hover:bg-primary-hover disabled:opacity-50"
           >
             {isSubmitting ? (
@@ -1137,7 +1149,7 @@ function TariffEditorForm({
                 Сохранение...
               </>
             ) : (
-              'Сохранить тариф'
+              pendingMedia > 0 ? 'Загрузка вложения…' : 'Сохранить тариф'
             )}
           </button>
         </div>
@@ -1473,7 +1485,7 @@ export function TariffEditorModal({
     <AnimatePresence>
       {isOpen && (
         <TariffEditorForm
-          key={tariff?.id || 'new'}
+          key={`${botId}:${tariff?.id || 'new'}`}
           onClose={onClose}
           onSave={onSave}
           tariff={tariff}
