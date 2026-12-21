@@ -8,6 +8,37 @@
       content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover"
     />
     <title>BotFlow</title>
+    <style>
+      #botflow-startup {
+        position: fixed;
+        top: 0;
+        right: 0;
+        bottom: 0;
+        left: 0;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        padding: 24px;
+        background: #fcfcfd;
+        color: #24252b;
+        text-align: center;
+        font: 16px system-ui, -apple-system, sans-serif;
+      }
+      #root:not(:empty) + #botflow-startup { display: none; }
+      #botflow-startup [hidden] { display: none; }
+      #botflow-startup button {
+        min-height: 44px;
+        padding: 0 16px;
+        border: 1px solid currentColor;
+        border-radius: 8px;
+        background: transparent;
+        color: inherit;
+        font: inherit;
+      }
+      @media (prefers-color-scheme: dark) {
+        #botflow-startup { background: #0d0e12; color: #f0f1f3; }
+      }
+    </style>
     <script>
       (function() {
         var path = window.location.pathname || '';
@@ -60,6 +91,36 @@
   </head>
   <body>
     <div id="root"></div>
+    <div id="botflow-startup">
+      <div>
+        <p id="botflow-startup-status" role="status">Загружаем BotFlow…</p>
+        <button id="botflow-startup-retry" type="button" hidden>Повторить загрузку</button>
+        <noscript><p>Для запуска нужен JavaScript. Откройте приложение заново через Telegram.</p></noscript>
+      </div>
+    </div>
+    <script>
+      (function () {
+        var root = document.getElementById("root");
+        var status = document.getElementById("botflow-startup-status");
+        var retry = document.getElementById("botflow-startup-retry");
+        function showRetry() {
+          if (root.firstElementChild) return;
+          status.textContent = "BotFlow не загрузился. Повторите попытку.";
+          retry.hidden = false;
+        }
+        retry.addEventListener("click", function () {
+          retry.disabled = true;
+          window.location.reload();
+        });
+        window.addEventListener("error", function (event) {
+          var target = event.target;
+          if (target && target.tagName === "SCRIPT" && target.type === "module") {
+            showRetry();
+          }
+        }, true);
+        window.setTimeout(showRetry, 8000);
+      })();
+    </script>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

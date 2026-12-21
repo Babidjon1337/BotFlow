@@ -15,14 +15,6 @@ const AppStateProvider = lazy(() =>
   import("./providers/AppStateProvider").then((m) => ({ default: m.AppStateProvider }))
 );
 
-// Если динамический import() не может найти чанк (устаревший index.html
-// после нового деплоя фронтенда) — Vite эмитит это событие вместо того,
-// чтобы просто упасть в ErrorBoundary. Перезагружаем страницу, чтобы
-// подтянуть свежий index.html со свежими ссылками на чанки.
-window.addEventListener("vite:preloadError", () => {
-  window.location.reload();
-});
-
 const isLegalRoute =
   window.location.pathname.startsWith("/legal") ||
   window.location.pathname.startsWith("/offer");
@@ -42,7 +34,8 @@ createRoot(document.getElementById("root")!).render(
       ) : isCheckoutRoute ? (
         <CheckoutPage />
       ) : (
-        <Suspense fallback={<div className="min-h-screen bg-slate-900" />}>
+        // index.html keeps the startup screen visible until React renders real content.
+        <Suspense fallback={null}>
           <AlertProvider>
             <AppStateProvider>
               <App />
