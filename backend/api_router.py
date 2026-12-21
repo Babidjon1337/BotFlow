@@ -3124,7 +3124,7 @@ async def upload_bot_media(
     }
 
 
-async def _save_max_funnel_photo(bot, node_id, payload, file):
+async def _store_max_photo(bot, node_id, payload, file, *, validate_current=None):
     from database.requests.media_rq import create_media_asset
     from services.max_access import max_client
     from services.max_api import MaxAPIError
@@ -3145,16 +3145,27 @@ async def _save_max_funnel_photo(bot, node_id, payload, file):
     current = await get_bot_by_id(bot.id)
     if not current or current.platform != "max" or not current.media_sync_done:
         raise HTTPException(status_code=409, detail="Подключение MAX изменилось.")
-    schema = dict(current.funnel_schema or {})
-    nodes = list(schema.get("nodes") or [])
-    node = next((item for item in nodes if item.get("id") == node_id), None)
-    if node is None:
-        raise HTTPException(status_code=409, detail="Воронка изменилась. Повторите загрузку.")
+    if validate_current is not None:
+        validate_current(current)
     asset = await create_media_asset(
         bot.id, node_id, "photo", "max:" + token,
         mime_type=mime, file_name=(file.filename or f"photo.{suffix}")[:255],
     )
-    ref = f"max:{asset.id}"
+    return current, asset, f"max:{asset.id}"
+
+
+async def _save_max_funnel_photo(bot, node_id, payload, file):
+    def validate_current(current):
+        nodes = (current.funnel_schema or {}).get("nodes") or []
+        if not any(isinstance(n, dict) and n.get("id") == node_id for n in nodes):
+            raise HTTPException(status_code=409, detail="Воронка изменилась. Повторите загрузку.")
+
+    current, asset, ref = await _store_max_photo(
+        bot, node_id, payload, file, validate_current=validate_current,
+    )
+    schema = dict(current.funnel_schema or {})
+    nodes = list(schema.get("nodes") or [])
+    node = next(n for n in nodes if isinstance(n, dict) and n.get("id") == node_id)
     assets = [
         item for item in (node.get("mediaAssets") or [])
         if isinstance(item, dict) and str(item.get("mediaFileId", "")).startswith("max:")
