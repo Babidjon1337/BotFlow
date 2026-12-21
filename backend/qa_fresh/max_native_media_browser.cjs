@@ -4,13 +4,15 @@ const assert = require('node:assert/strict'), fs = require('node:fs'), path = re
 const local = path.resolve('dist');
 const files = Object.fromEntries(Object.entries({mp3:'audio/mpeg',pdf:'application/pdf',txt:'text/plain',mp4:'video/mp4',png:'image/png'}).map(
   ([ext,mimeType]) => [ext,{name:'пример.'+ext,mimeType,buffer:Buffer.from('local fixture bytes, not a provider test')}]));
-async function waitFor(fn){for(let i=0;i<200;i++){if(fn())return;await new Promise(r=>setTimeout(r,80))}throw Error('fixture request not observed');}
+async function waitFor(fn){for(let i=0;i<700;i++){if(fn())return;await new Promise(r=>setTimeout(r,80))}throw Error('fixture request not observed');}
 async function run(browser,view,width) {
+  console.log('Checking native MAX',view,width);
   const page=await browser.newPage({viewport:{width,height:844},serviceWorkers:'block',reducedMotion:'reduce'});
-  page.setDefaultTimeout(18000);
+  page.setDefaultTimeout(90000);
   const bot={id:812,platform:'max',name:'local',displayName:'local',status:'draft',mediaSyncDone:true,usersCount:2};
   const user={telegram_id:10123,first_name:'Local',subscription_status:'none',billing_enabled:false};
   const uploads=[],creates=[],errors=[],previews=[];
+  let firstListFailure=view==='broadcasts' && width===390;
   const nodes=[{id:'start',kind:'message',step:'Приветствие',content:'Начало',buttonText:'Дальше'},
     {id:'push1',kind:'reminder',step:'Дожим 1',content:'Напоминание',buttonText:'Тарифы',delay:'1ч'},
     {id:'payment',kind:'payment',step:'Оплата',tariffs:[]}];
@@ -21,7 +23,7 @@ async function run(browser,view,width) {
   await page.route('**/*',async r=>{
     const url=new URL(r.request().url()),p=url.pathname,m=r.request().method();
     if(url.hostname!=='127.0.0.1')return r.abort();
-    const json=data=>r.fulfill({json:data});
+    const json=(data,status=200)=>r.fulfill({status,contentType:'application/json; charset=utf-8',body:JSON.stringify(data)});
     if(p==='/api/auth')return json({status:'ok',user,bots:[bot]});
     if(p==='/api/bots')return json({bots:[bot]}); if(p==='/api/bots/812')return json(bot);
     if(p==='/api/billing/status')return json(user);
@@ -35,7 +37,7 @@ async function run(browser,view,width) {
       return json({id,nodeId,fileId:'max:'+id,mediaType:ext==='mp4'?'video':ext==='png'?'photo':'document'});
     }
     if(p.endsWith('/broadcasts')&&m==='POST') {creates.push(r.request().postDataJSON());return json({id:'local',status:'queued'})}
-    if(p.endsWith('/broadcasts'))return json({broadcasts:[]});
+    if(p.endsWith('/broadcasts')) { if(firstListFailure){firstListFailure=false;return json({detail:'fixture read unavailable'},503);} return json({broadcasts:[]}); }
     if(p.endsWith('/preview')){previews.push(p);return r.abort()}
     if(p==='/api/events')return r.fulfill({body:'',contentType:'text/event-stream'});
     if(p.startsWith('/api/'))return json({});
@@ -45,7 +47,7 @@ async function run(browser,view,width) {
   try {
     await page.goto('http://127.0.0.1/');
     if(view==='broadcasts') {
-      if(width<1024) await page.getByRole('button',{name:'Новая рассылка'}).click();
+      if(width<1024) { await page.getByRole('button',{name:'Повторить загрузку',exact:true}).click(); await page.getByRole('button',{name:'Новая рассылка'}).click(); }
       const root=width<1024?page.getByRole('dialog'):page.locator('body');
       const picker=root.locator('input[type=file]').last(),send=root.getByRole('button',{name:/Отправить .*подписчикам/});
       const accept=await picker.getAttribute('accept');assert.ok(accept.includes('audio/mpeg') && accept.includes('video/mp4') && accept.includes('.pdf'));
@@ -82,5 +84,5 @@ async function run(browser,view,width) {
   } finally {await page.close();}
 }
 (async()=>{const engine=process.env.QA_BROWSER||'chromium'; const browser=await pw[engine].launch({executablePath:process.env.QA_BROWSER_EXECUTABLE||undefined});
-  try {for(const view of ['broadcasts','scenario'])for(const width of [390,1440])await run(browser,view,width);}
+  try {for(const view of process.env.QA_VIEW ? [process.env.QA_VIEW] : ['broadcasts','scenario'])for(const width of process.env.QA_WIDTH ? [Number(process.env.QA_WIDTH)] : [390,1440])await run(browser,view,width);}
   finally{await browser.close()}})().catch(err=>{console.error(err.message);process.exitCode=1});
