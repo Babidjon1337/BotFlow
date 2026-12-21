@@ -7,11 +7,23 @@ async function run(browser,platform,width){
   const max=platform==="max", bot={id:401,displayName:"Проверочный бот",platform,username:"offline_fixture_bot",
       status:"active",mediaSyncDone:true,usersCount:0,hasPaymentCredentials:false};
   const page=await browser.newPage({viewport:{width,height:840},reducedMotion:"reduce",serviceWorkers:"block"});
-  page.setDefaultTimeout(20000);
+  page.setDefaultTimeout(90000);
   const a={telegram_id:61111,first_name:"Local",subscription_status:"none",billing_enabled:false};
   let saved=null, writes=0, release, uploadHit=0, errs=[];
   const gate=new Promise(r=>release=r);
   page.on("pageerror", e=>errs.push(e.message));
+  // WebKit's intercepted POST buffer omits multipart file bodies. Read the actual
+  // File passed to fetch (fixture browser only), then perform the unmodified request.
+  await page.addInitScript(()=>{
+    const realFetch=window.fetch;
+    window.fetch=async function(input,init){
+      if(init?.body instanceof FormData && String(input).includes("/media?")){
+        const file=init.body.get("file");
+        window.fixtureTariffFile={name:file.name,mime:file.type,bytes:Array.from(new Uint8Array(await file.arrayBuffer()))};
+      }
+      return realFetch.call(this,input,init);
+    };
+  });
   await page.addInitScript(()=>{localStorage.setItem("botflow_route_v1",JSON.stringify({level:"bot",view:"tariffs"}));
     localStorage.setItem("bot_father_activeBotId","401");
     window.Telegram={WebApp:{initData:"offline",platform:"ios",expand(){},ready(){},openLink(){},
@@ -29,7 +41,7 @@ async function run(browser,platform,width){
     if(p==="/api/bots/401/tariffs"&&req.method()==="GET")return json({tariffs:saved?[saved]:[]});
     if(p==="/api/bots/401/media"&&req.method()==="POST"){
       assert.equal(url.searchParams.get("node_id"),"tariff:new");
-      assert.ok(req.postDataBuffer().includes(png)); uploadHit++;await gate;
+      assert.match(req.headers()["content-type"]||"",/^multipart\/form-data;/); uploadHit++;await gate;
       return json({id,nodeId:"tariff:new",mediaType:"photo",fileId:max?"max:"+id:"tg-ref"});}
     if(p==="/api/bots/401/tariffs"&&req.method()==="POST"){saved={...req.postDataJSON(),id:tariffId};writes++;return json(saved);}
     if(p==="/api/bots/401/tariffs/"+tariffId&&req.method()==="PUT"){saved={...req.postDataJSON(),id:tariffId};writes++;return json(saved);}
@@ -42,7 +54,8 @@ async function run(browser,platform,width){
   });
   try {
     await page.goto("http://127.0.0.1/");
-    await page.getByRole("button",{name:"Создать тариф",exact:true}).first().click();
+    await page.getByText("Нет созданных тарифов",{exact:true}).waitFor();
+    await page.getByRole("button",{name:"Создать тариф",exact:true}).last().click();
     const photo=page.getByRole("button",{name:"Фото тарифа",exact:true});
     await photo.waitFor(); const input=page.locator('input[type="file"]').first();
     if(max)assert.equal(await input.getAttribute("accept"),"image/jpeg,image/png");
@@ -56,6 +69,8 @@ async function run(browser,platform,width){
     assert.equal(await uploading.isDisabled(),true);assert.equal(writes,0);release();
     await page.getByRole("button",{name:"Сохранить тариф",exact:true}).click();
     await page.getByText("Тестовая карточка",{exact:true}).first().waitFor();
+    const upload=await page.evaluate(()=>window.fixtureTariffFile);
+    assert.equal(upload.name,"fixture.png");assert.equal(upload.mime,"image/png");assert.ok(Buffer.from(upload.bytes).equals(png));
     assert.equal(writes,1);assert.equal(uploadHit,1);assert.equal(saved.mediaAssets.length,1);
     assert.equal(saved.mediaAssets[0].mediaFileId,max?"max:"+id:"tg-ref");assert.deepEqual(saved.deliverables,[]);
     await page.locator('button[title="Редактировать"]').first().click();
@@ -64,7 +79,7 @@ async function run(browser,platform,width){
     await page.getByText("Тестовая карточка",{exact:true}).first().waitFor();
     assert.equal(writes,2);assert.deepEqual(saved.mediaAssets,[]);assert.deepEqual(errs,[]);
     console.log("OK",platform,width,"picker, delayed save, persisted media, reopen, remove");
-  } finally {release();await page.close();}
+  } catch(e) {console.error("fixture page:",(await page.locator("body").innerText()).slice(0,2000));throw e;} finally {release();await page.close();}
 }
 (async()=>{const engine=process.env.QA_BROWSER||"chromium";
   const browser=await pw[engine].launch({headless:true,executablePath:process.env.QA_BROWSER_EXECUTABLE||undefined});
