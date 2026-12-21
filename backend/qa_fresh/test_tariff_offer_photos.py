@@ -28,8 +28,8 @@ async def setup(qa, mp, platform, *, old=False):
         cfg.status = "active"
         cfg.username = "test_offline_bot"
         cfg.funnel_schema = {"nodes":{"node_checkout":{"id":"payment"}}} if old else {
-            "version":2,"nodes":[{"id":"start","kind":"message","content":"Start","buttonText":"Next"},
-                                  {"id":"payment","kind":"payment","content":"Offer","tariffs":[]}]}
+            "version":2,"nodes":[{"id":"start","step":"Старт","kind":"message","content":"Start","buttonText":"Next"},
+                                  {"id":"payment","step":"Тарифы","kind":"payment","content":"Offer","tariffs":[]}]}
         if platform == "telegram":
             cfg.tg_bot_id = 661111
             cfg.bot_token_enc = crypto.encrypt("661111:fake_offline")
@@ -92,7 +92,7 @@ async def test_photo_create_offer_remove_and_no_charge(qa, monkeypatch, platform
     # Simulate the legacy single-file aliases saved by the old scenario editor.
     async with qa.db.begin() as s:
         cfg = await s.get(BotConfig, bid)
-        cfg.funnel_schema = {"version":2, "nodes":[{"id":"payment","kind":"payment","content":"Choose",
+        cfg.funnel_schema = {"version":2, "nodes":[{"id":"payment","step":"Тарифы","kind":"payment","content":"Choose",
             "tariffs":[{"id":t["id"], "name":t["name"], "price":590, "mediaType":"photo",
                         "mediaAssetId":upload_result["id"], "mediaFileId":ref}]}]}
     blank = want(await qa.api.put(p+"/tariffs/"+t["id"],headers=headers(OWNER),json={"mediaAssets":[]}))
@@ -157,8 +157,8 @@ async def test_rejected_upload_or_unusable_photo(qa,monkeypatch,platform):
 @pytest.mark.parametrize("platform,limit", [("telegram",4096),("max",4000)])
 async def test_long_offer_with_photo_readiness_and_platform_bound(platform, limit):
     from services.funnel_readiness import evaluate_funnel_readiness
-    nodes = [{"id":"start","kind":"message","content":"Start","buttonText":"Next"},
-             {"id":"payment","kind":"payment","content":"", "tariffs":[
+    nodes = [{"id":"start","step":"Старт","kind":"message","content":"Start","buttonText":"Next"},
+             {"id":"payment","step":"Тарифы","kind":"payment","content":"", "tariffs":[
                  {"id":"fixture","name":"A","description":"Z"*2000,"price":0,"mediaFileId":"fixture",
                   "hasDelivery":False}]}]
     def issues():
