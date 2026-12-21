@@ -19,7 +19,7 @@ from database.requests.max_bot_rq import (
     save_max_bot_connection,
 )
 from limiter import limiter
-from services.max_api import MaxAPI, MaxAPIError
+from services.max_api import MaxAPI, MaxAPIError, MaxTLSConfigError
 from services.security import crypto
 
 max_router = APIRouter()
@@ -103,6 +103,10 @@ async def _connect_max(
     api = MaxAPI(token)
     try:
         identity = await api.get_me()
+    except MaxTLSConfigError:
+        raise HTTPException(
+            503, "Сервер BotFlow не смог загрузить сертификат MAX. Сообщите в поддержку BotFlow.",
+        ) from None
     except MaxAPIError as exc:
         errors = {
             400: (400, "MAX отклонил запрос. Скопируйте токен из настроек нужного бота MAX."),

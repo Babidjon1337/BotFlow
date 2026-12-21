@@ -2,13 +2,16 @@
 
 from __future__ import annotations
 
-from typing import Any, Iterable
+import os
+import ssl
+from typing import Any, Iterable, Literal
 from urllib.parse import quote, urlsplit
 
 import httpx
 
 
 MAX_API_BASE_URL = "https://platform-api2.max.ru"
+_MAX_CA_ENV = "MAX_CA_CERT_FILE"
 
 
 class MaxAPIError(RuntimeError):
@@ -28,6 +31,27 @@ class MaxAPIError(RuntimeError):
         self.code = code
         self.failed_user_ids = tuple(failed_user_ids)
         self.payload = payload or {}
+
+
+class MaxTLSConfigError(MaxAPIError):
+    """The operator-provided additional trust for MAX could not be loaded."""
+
+
+def _max_verify(url: str) -> ssl.SSLContext | Literal[True]:
+    # Keep HTTPX's ordinary public/default trust unless the operator opts in.
+    # Never extend trust to upload URLs or a caller-provided different origin.
+    parsed = urlsplit(url)
+    if parsed.scheme != "https" or parsed.netloc != "platform-api2.max.ru":
+        return True
+    cafile = os.getenv(_MAX_CA_ENV, "").strip()
+    if not cafile:
+        return True
+    try:
+        context = httpx.create_ssl_context(verify=True, trust_env=True)
+        context.load_verify_locations(cafile=cafile)
+    except (OSError, ValueError):
+        raise MaxTLSConfigError("Additional MAX trust could not be loaded") from None
+    return context
 
 
 class MaxAPI:
@@ -184,20 +208,25 @@ class MaxAPI:
 
     async def _request(self, method: str, path: str, **kwargs: Any) -> dict[str, Any]:
         headers = {"Authorization": self._token}
+        url = f"{self._base_url}{quote(path, safe='/{}')}"
         if self._client is not None:
             response = await self._client.request(
                 method,
-                f"{self._base_url}{quote(path, safe='/{}')}",
+                url,
                 headers=headers,
                 timeout=self._timeout,
+                follow_redirects=False,
                 **kwargs,
             )
         else:
-            async with httpx.AsyncClient(timeout=self._timeout) as client:
+            async with httpx.AsyncClient(
+                timeout=self._timeout, verify=_max_verify(url)
+            ) as client:
                 response = await client.request(
                     method,
-                    f"{self._base_url}{quote(path, safe='/{}')}",
+                    url,
                     headers=headers,
+                    follow_redirects=False,
                     **kwargs,
                 )
         try:
@@ -206,7 +235,7 @@ class MaxAPI:
             payload = {}
         if not isinstance(payload, dict):
             payload = {}
-        if response.is_error:
+        if not response.is_success:
             raise MaxAPIError(
                 payload.get("message") or f"MAX API returned HTTP {response.status_code}",
                 status_code=response.status_code,
