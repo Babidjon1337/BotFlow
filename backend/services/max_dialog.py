@@ -246,7 +246,7 @@ async def _show_subscriptions(send, bot_config, lead, action, *, max_user_id=Non
             suffix = "\n\nУ этой оплаты нет отдельного автопродления. Управление находится в актуальной карточке."
         await send(
             f"{name}\nСтоимость: {_price(payment.amount)}\n"
-            f"Доступ до: {expires_at:%d.%m.%Y %H:%M} UTC\n"
+            f"Оплаченный период до: {expires_at:%d.%m.%Y %H:%M} UTC\n"
             f"Автопродление {'включено' if renew else 'отключено'}.{suffix}",
             rows,
         )

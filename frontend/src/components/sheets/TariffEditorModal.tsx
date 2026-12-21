@@ -30,6 +30,14 @@ import {
   parsePeriodIntoUnitAndValue,
   buildBillingPeriod,
 } from '../../utils/tariffMappers';
+import {
+  MAX_CHANNEL_UNSUPPORTED_LABEL,
+  MAX_GROUP_DELIVERY_HELP,
+  MAX_GROUP_DELIVERY_LABEL,
+  MAX_LINK_DELIVERY_HELP,
+  MAX_LINK_DELIVERY_LABEL,
+  tariffDeliveryBadge,
+} from '../../utils/tariffDeliveryLabels';
 import { getMediaFilesFromClipboard } from '../../utils/clipboardMedia';
 import { getFileTypeInfo } from '../common/DocumentThumbnail';
 import { ALLOWED_MEDIA_ACCEPT, validateMediaFile } from '../../utils/mediaValidation';
@@ -306,7 +314,7 @@ function TariffEditorForm({
       title: `${isChannel ? 'Канал' : 'Чат'} «${chat.title}»`,
       chatId: chat.chatId,
       chatType: chat.chatType,
-      accessNote: 'Персональная ссылка (1 вход)',
+      accessNote: isMax ? undefined : 'Персональная ссылка (1 вход)',
     };
     setDeliverables((prev) => [...prev, newDeliverable]);
     setIsDeliverableModalOpen(false);
@@ -1055,10 +1063,12 @@ function TariffEditorForm({
                             {del.title}
                           </div>
                           <div className="truncate text-xs text-fg-secondary">
-                            {del.type === 'channel' && 'Канал Telegram · персональная ссылка'}
-                            {del.type === 'group' && (isMax ? 'Закрытая группа MAX' : 'Чат / Группа Telegram · персональная ссылка')}
+                            {del.type === 'channel' && (isMax ? MAX_CHANNEL_UNSUPPORTED_LABEL : 'Канал Telegram · персональная ссылка')}
+                            {del.type === 'group' && (isMax ? tariffDeliveryBadge(del, platform) : 'Чат / Группа Telegram · персональная ссылка')}
                             {del.type === 'file' && `${fileInfo?.label || 'Файл'} ${del.fileSizeFormatted ? `· ${del.fileSizeFormatted}` : ''}`}
-                            {del.type === 'link' && (del.url || 'Внешняя ссылка')}
+                            {del.type === 'link' && (isMax
+                              ? `${MAX_LINK_DELIVERY_LABEL}${del.url ? ` · ${del.url}` : ''}`
+                              : (del.url || 'Внешняя ссылка'))}
                           </div>
                         </div>
                       </div>
@@ -1077,7 +1087,7 @@ function TariffEditorForm({
             )}
             {deliverables.length === 0 && (
               <div className="rounded-xl border border-dashed border-border/80 bg-muted/20 p-3 text-center text-xs text-fg-tertiary">
-                {isMax ? 'Добавьте закрытую группу MAX или внешнюю ссылку. Доступ в закрытый канал бот не выдаёт.' : 'Материалы ещё не добавлены. Добавьте закрытый канал, чат, файл или ссылку, которые получит клиент.'}
+                {isMax ? 'Выберите автодобавление в закрытую группу MAX или отправку обычной ссылки. Автовыдачи в закрытый канал нет.' : 'Материалы ещё не добавлены. Добавьте закрытый канал, чат, файл или ссылку, которые получит клиент.'}
               </div>
             )}
 
@@ -1225,10 +1235,10 @@ function TariffEditorForm({
                       </div>
                       <div className="flex-1 min-w-0">
                         <div className="text-sm font-semibold text-foreground group-hover:text-primary transition-colors">
-                          {isMax ? 'Закрытая группа MAX' : 'Группа / Чат Telegram'}
+                          {isMax ? MAX_GROUP_DELIVERY_LABEL : 'Группа / Чат Telegram'}
                         </div>
                         <div className="text-xs text-fg-secondary">
-                          {isMax ? 'Бот добавит покупателя напрямую, если MAX разрешит. Одноразовые ссылки и автоматический доступ в каналы не поддерживаются.' : 'Персональная пригласительная ссылка в закрытое сообщество'}
+                          {isMax ? MAX_GROUP_DELIVERY_HELP : 'Персональная пригласительная ссылка в закрытое сообщество'}
                         </div>
                       </div>
                     </button>
@@ -1262,10 +1272,10 @@ function TariffEditorForm({
                       </div>
                       <div className="flex-1 min-w-0">
                         <div className="text-sm font-semibold text-foreground group-hover:text-primary transition-colors">
-                          Внешняя ссылка
+                          {isMax ? MAX_LINK_DELIVERY_LABEL : 'Внешняя ссылка'}
                         </div>
                         <div className="text-xs text-fg-secondary">
-                          Ссылка на курс, Notion, Google Drive или личный кабинет
+                          {isMax ? MAX_LINK_DELIVERY_HELP : 'Ссылка на курс, Notion, Google Drive или личный кабинет'}
                         </div>
                       </div>
                     </button>
@@ -1313,7 +1323,7 @@ function TariffEditorForm({
                       Выберите {pickerStep === 'channel' ? 'канал' : 'группу'}
                     </h3>
                     <p className="text-xs text-fg-secondary mt-0.5">
-                      Бот должен быть администратором с правом приглашения
+                      {isMax ? 'Бот MAX должен быть администратором закрытой группы с правом добавлять и удалять участников' : 'Бот должен быть администратором с правом приглашения'}
                     </p>
                   </div>
 
@@ -1399,10 +1409,10 @@ function TariffEditorForm({
 
                   <div>
                     <h3 className="text-base font-bold text-foreground">
-                      Добавить ссылку
+                      {isMax ? MAX_LINK_DELIVERY_LABEL : 'Добавить ссылку'}
                     </h3>
                     <p className="text-xs text-fg-secondary mt-0.5">
-                      Укажите название и адрес внешней ссылки
+                      {isMax ? MAX_LINK_DELIVERY_HELP : 'Укажите название и адрес внешней ссылки'}
                     </p>
                   </div>
 

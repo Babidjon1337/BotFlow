@@ -19,6 +19,7 @@ import { InfoTooltip } from './InfoTooltip';
 import { TariffDescriptionEditor } from './TariffDescriptionEditor';
 import { TariffEditorModal } from './sheets/TariffEditorModal';
 import { getFileTypeInfo } from './common/DocumentThumbnail';
+import { tariffDeliveryBadge } from '../utils/tariffDeliveryLabels';
 import { apiService } from '../services/api';
 import type { BotPlatform, FunnelNode, Tariff } from '../types';
 import type { TariffItem } from '../types/tariff';
@@ -442,7 +443,7 @@ export const PaymentBlockEditor: React.FC<PaymentBlockEditorProps> = ({
             </div>
             <h4 className="text-sm font-bold text-foreground">Нет созданных тарифов</h4>
             <p className="mt-1 max-w-sm text-xs text-fg-secondary">
-              Создайте первый тариф с ценой и автоматической выдачей доступа (канал, чат, файл или ссылка).
+              {platform === 'max' ? 'Создайте первый тариф с автодобавлением в закрытую группу MAX или обычной ссылкой.' : 'Создайте первый тариф с ценой и автоматической выдачей доступа (канал, чат, файл или ссылка).'}
             </p>
             <button
               type="button"
@@ -602,6 +603,7 @@ export const PaymentBlockEditor: React.FC<PaymentBlockEditorProps> = ({
                         Выдача:
                       </span>
                       {catalogItem.deliverables.map((del) => {
+                        const deliveryBadge = tariffDeliveryBadge(del, platform);
                         const formattedSize =
                           del.fileSizeFormatted ||
                           (del.fileSize ? formatNumber(Math.round(del.fileSize / 1024)) + ' КБ' : undefined);
@@ -623,7 +625,7 @@ export const PaymentBlockEditor: React.FC<PaymentBlockEditorProps> = ({
                             {del.type === 'link' && <Link2 className="size-3.5 shrink-0 text-amber-500" />}
                             <span className="truncate max-w-[220px] font-medium text-foreground">
                               {del.title || 'Доступ'}
-                              {del.accessNote && <span className="text-fg-tertiary font-normal"> · 1 вход</span>}
+                              {deliveryBadge && <span className="text-fg-tertiary font-normal"> · {deliveryBadge}</span>}
                               {del.type === 'file' && formattedSize && (
                                 <span className="text-fg-tertiary font-normal"> ({formattedSize})</span>
                               )}
@@ -752,6 +754,7 @@ export const PaymentBlockEditor: React.FC<PaymentBlockEditorProps> = ({
                           Выдача:
                         </span>
                         {item.deliverables.map((del) => {
+                          const deliveryBadge = tariffDeliveryBadge(del, platform);
                           const formattedSize =
                             del.fileSizeFormatted ||
                             (del.fileSize ? formatNumber(Math.round(del.fileSize / 1024)) + ' КБ' : undefined);
@@ -773,7 +776,7 @@ export const PaymentBlockEditor: React.FC<PaymentBlockEditorProps> = ({
                               {del.type === 'link' && <Link2 className="size-3.5 shrink-0 text-amber-500" />}
                               <span className="truncate max-w-[220px] font-medium text-foreground">
                                 {del.title || 'Доступ'}
-                                {del.accessNote && <span className="text-fg-tertiary font-normal"> · 1 вход</span>}
+                                {deliveryBadge && <span className="text-fg-tertiary font-normal"> · {deliveryBadge}</span>}
                                 {del.type === 'file' && formattedSize && (
                                   <span className="text-fg-tertiary font-normal"> ({formattedSize})</span>
                                 )}

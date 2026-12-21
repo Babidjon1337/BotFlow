@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { AlertCircle, CheckCircle2, Loader2, Mail, ShieldCheck } from "lucide-react";
+import { confirmedPaymentNotice } from '../utils/tariffDeliveryLabels';
 
 interface CheckoutInfo {
   payment_id: string;
@@ -210,7 +211,7 @@ export function CheckoutPage() {
           <div className="space-y-1">
             <h2 className="text-xl font-bold text-slate-900">Счёт успешно оплачен!</h2>
             <p className="text-sm text-slate-600">
-              Тариф «{data.tariff_name}» уже активирован. Электронный чек отправлен на указанную почту.
+              {confirmedPaymentNotice(data.tariff_name, data.platform)}
             </p>
           </div>
           {username && (

@@ -24,6 +24,7 @@ import {
   getPeriodSuffix,
 } from '../../utils/tariffMappers';
 import { getFileTypeInfo } from '../common/DocumentThumbnail';
+import { tariffDeliveryBadge } from '../../utils/tariffDeliveryLabels';
 
 interface BotTariffsScreenProps {
   bot: BotConfig;
@@ -412,6 +413,7 @@ export function BotTariffsScreen({
 
                     {tariff.deliverables && tariff.deliverables.length > 0 ? (
                       tariff.deliverables.map((del) => {
+                        const deliveryBadge = tariffDeliveryBadge(del, bot.platform);
                         const formattedSize =
                           del.fileSizeFormatted ||
                           (del.fileSize ? formatNumber(Math.round(del.fileSize / 1024)) + ' КБ' : undefined);
@@ -443,8 +445,8 @@ export function BotTariffsScreen({
 
                             <span className="truncate">
                               {del.title}
-                              {del.accessNote && (
-                                <span className="text-fg-tertiary"> · 1 вход</span>
+                              {deliveryBadge && (
+                                <span className="text-fg-tertiary"> · {deliveryBadge}</span>
                               )}
                               {del.type === 'file' && formattedSize && (
                                 <span className="text-fg-tertiary">
