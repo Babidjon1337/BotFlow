@@ -91,7 +91,7 @@ async def lifespan(app: FastAPI):
         await main_bot.set_webhook(
             url=f"{TG_WEBHOOK_URL.rstrip('/')}/webhook/main",
             secret_token=SECRET_KEY,
-            drop_pending_updates=True,
+            drop_pending_updates=False,
         )
     except Exception:
         # A proxy or Telegram connectivity failure must not leave the temporary
