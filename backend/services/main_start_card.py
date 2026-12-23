@@ -63,12 +63,16 @@ async def try_start_widget(message: Message, *, main_bot_id: int, new: bool,
                            keyboard: InlineKeyboardMarkup) -> bool:
     """False means safe to use the normal welcome. Unknown delivery must not cause another send."""
     if os.getenv("BOTFLOW_START_WIDGET", "1") != "1":
+        if (message.bot and message.bot.id == main_bot_id
+                and getattr(getattr(message, "chat", None), "type", None) == "private"):
+            logger.info("BOTFLOW_WIDGET_FALLBACK card=start reason=FLAG_DISABLED")
         return False
     if not message.bot or message.bot.id != main_bot_id or message.chat.type != "private":
         return False
 
     html, caption, _ = card(new)
     if not html:
+        logger.warning("BOTFLOW_WIDGET_FALLBACK card=start reason=ASSET_INVALID")
         return False
     method = SendStartWidget(chat_id=message.chat.id, html=html, caption=caption,
                              reply_markup=keyboard, allow_queries=False,
@@ -77,11 +81,14 @@ async def try_start_widget(message: Message, *, main_bot_id: int, new: bool,
     try:
         # Use the configured aiogram session: never assemble/log URLs containing a token.
         await message.bot(method)
-    except (TelegramBadRequest, TelegramNotFound):
-        # Definitive Bot API rejection (e.g. unknown method on an older local Bot API).
+    except TelegramNotFound:
+        logger.warning("BOTFLOW_WIDGET_FALLBACK card=start reason=TELEGRAM_NOT_FOUND")
         return False
-    except Exception as exc:
+    except TelegramBadRequest:
+        logger.warning("BOTFLOW_WIDGET_FALLBACK card=start reason=TELEGRAM_BAD_REQUEST")
+        return False
+    except Exception:
         # Timeout, decoding/network failure or any ambiguous result: it might already be visible.
         # Blocked bots, 429 and server errors also must not trigger immediate fallback.
-        logger.warning("Карточка BotFlow: без повторной отправки (%s)", type(exc).__name__)
+        logger.warning("BOTFLOW_WIDGET_NO_RETRY card=start reason=DELIVERY_UNCONFIRMED")
     return True

@@ -34,13 +34,16 @@ HELP_WIDGET_CAPTION = (
 
 async def _try_help_widget(message: Message, keyboard: InlineKeyboardMarkup) -> bool:
     if os.getenv("BOTFLOW_HELP_WIDGET", os.getenv("BOTFLOW_START_WIDGET", "1")) != "1":
+        logger.info("BOTFLOW_WIDGET_FALLBACK card=help reason=FLAG_DISABLED")
         return False
     try:
         data = await asyncio.to_thread(_HTML.read_bytes)
         if not 0 < len(data) <= 32768 or len(zlib.compress(data, 9)) > 4096:
+            logger.warning("BOTFLOW_WIDGET_FALLBACK card=help reason=ASSET_INVALID")
             return False
         document = data.decode("utf-8")
     except (OSError, UnicodeError):
+        logger.warning("BOTFLOW_WIDGET_FALLBACK card=help reason=ASSET_INVALID")
         return False
     widget = SendStartWidget(
         chat_id=message.chat.id,
@@ -55,11 +58,14 @@ async def _try_help_widget(message: Message, keyboard: InlineKeyboardMarkup) -> 
     )
     try:
         await message.bot(widget)
-    except (TelegramBadRequest, TelegramNotFound):
-        # Definitive rejection means a photo fallback can be attempted safely.
+    except TelegramNotFound:
+        logger.warning("BOTFLOW_WIDGET_FALLBACK card=help reason=TELEGRAM_NOT_FOUND")
         return False
-    except Exception as exc:
-        logger.warning("Виджет помощи BotFlow: без повтора (%s)", type(exc).__name__)
+    except TelegramBadRequest:
+        logger.warning("BOTFLOW_WIDGET_FALLBACK card=help reason=TELEGRAM_BAD_REQUEST")
+        return False
+    except Exception:
+        logger.warning("BOTFLOW_WIDGET_NO_RETRY card=help reason=DELIVERY_UNCONFIRMED")
     return True
 
 
@@ -93,9 +99,9 @@ async def send_get_started(message: Message, *, main_bot_id: int) -> None:
             # One explicit rejection: invalidate only the id we used and deliver the text.
             if isinstance(photo, str) and _photo_cache == cached:
                 _photo_cache = None
-        except Exception as exc:
+        except Exception:
             # 429, 5xx, blocking, timeout, transport and decoding errors: no second send.
-            logger.warning("Подсказка BotFlow: без повтора фото (%s)", type(exc).__name__)
+            logger.warning("BOTFLOW_HELP_NO_RETRY media=photo reason=DELIVERY_UNCONFIRMED")
             return
         else:
             if isinstance(sent, Message) and sent.photo:
@@ -105,5 +111,5 @@ async def send_get_started(message: Message, *, main_bot_id: int) -> None:
     # A missing image or definitive photo rejection cannot discard access to the constructor.
     try:
         await message.answer(HELP_CAPTION, **options)
-    except Exception as exc:
-        logger.warning("Подсказка BotFlow: без повтора текста (%s)", type(exc).__name__)
+    except Exception:
+        logger.warning("BOTFLOW_HELP_NO_RETRY media=text reason=DELIVERY_UNCONFIRMED")
