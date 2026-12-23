@@ -268,3 +268,18 @@ async def test_two_concurrent_same_owner_only_one_promo_and_creation(case):
     assert sum(r.__api_method__ == "sendVideo" for r in requests) == 1
     assert sum(r.__api_method__ == "sendWidget" for r in requests) == 2
     main_bot.create_user_if_not_exists.assert_awaited_once_with(101)
+
+
+@pytest.mark.anyio
+async def test_busy_owner_lock_bounded_and_no_identifier_logged(case, monkeypatch, caplog):
+    uid = 87654321
+    lock = main_bot._OWNER_START_LOCKS[uid % len(main_bot._OWNER_START_LOCKS)]
+    monkeypatch.setattr(main_bot, "_OWNER_START_WAIT_SECONDS", .01)
+    await lock.acquire()
+    try:
+        await asyncio.wait_for(main_bot.start_command_handler(_msg(case, uid)), 1)
+    finally:
+        lock.release()
+    assert [r.__api_method__ for r in _requests(case)] == ["sendMessage"]
+    assert "reason=TIMEOUT" in caplog.text and str(uid) not in caplog.text
+    main_bot.get_user_by_tg_id.assert_not_awaited()

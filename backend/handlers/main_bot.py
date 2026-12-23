@@ -61,6 +61,10 @@ async def start_command_handler(message: Message, command: CommandObject | None 
                 lock.release()
         else:
             user = await _open_owner(uid)
+    except asyncio.TimeoutError:
+        logger.warning("BOTFLOW_START_ACCOUNT_UNAVAILABLE reason=TIMEOUT")
+        await message.answer("Не удалось открыть аккаунт. Попробуйте ещё раз через минуту.")
+        return
     except Exception:
         logger.exception("Не удалось открыть аккаунт главного бота: %s", message.from_user.id)
         await message.answer("Не удалось открыть аккаунт. Попробуйте ещё раз через минуту.")
