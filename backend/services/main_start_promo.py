@@ -9,8 +9,6 @@ from aiogram.types import BufferedInputFile, Message
 from loggers import logger
 
 _VIDEO = Path(__file__).resolve().parents[1] / "assets" / "botflow-start-promo.mp4"
-CAPTION = ("Примеры в ролике: продажа доступа в Telegram и файлов в MAX. "
-           "Цифровые товары внутри Telegram оплачиваются через Telegram Stars.")
 # Bot-specific Telegram file_id, scoped to the exact content bytes. Do not write
 # to the release or store a guessed ID. The sole managing bot and immutable
 # release asset share one upload lock in the application event loop.
@@ -34,7 +32,7 @@ async def send_start_promo(message: Message, *, main_bot_id: int) -> None:
     except OSError:
         return
     key = (main_bot_id, digest)
-    options = dict(caption=CAPTION, parse_mode=None, supports_streaming=True)
+    options = dict(parse_mode=None, supports_streaming=True)
     # Cache hits never queue behind other deliveries. Only a cache miss or
     # definitive stale rejection enters the upload critical section.
     for _ in range(2):

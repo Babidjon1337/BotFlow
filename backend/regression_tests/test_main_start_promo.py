@@ -8,6 +8,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 from aiogram import Bot
+from aiogram.client.session.aiohttp import AiohttpSession
 from aiogram.exceptions import TelegramBadRequest, TelegramNetworkError
 from aiogram.methods import SendVideo
 from aiogram.types import BufferedInputFile, Message
@@ -68,7 +69,10 @@ async def test_new_and_returning_get_video_then_widget(case):
     assert cached.video == returning_video.video == "promo-id"
     assert upload.supports_streaming and cached.supports_streaming
     assert upload.parse_mode is None
-    assert "Telegram Stars" in upload.caption and upload.caption == cached.caption
+    for method in (upload, cached, returning_video):
+        assert method.caption is None
+        form = AiohttpSession().build_form_data(case, method)
+        assert "caption" not in {part.get("name") for part, _, _ in form._fields}
     assert widget.reply_markup == widget2.reply_markup == returning.reply_markup
     assert "Ваш рабочий кабинет" in returning.html
     assert promo._video_cache == (case.id, hashlib.sha256(upload.video.data).hexdigest(), "promo-id")
