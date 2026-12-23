@@ -161,3 +161,26 @@ def test_all_three_widget_assets_are_static_and_within_size_budget():
         assert not re.search(r"https?:|@import|<script|📲|🧩|🚀", document, re.I)
         SafeSubset().feed(document)
         assert document.count("<svg") >= 3
+
+
+@pytest.mark.anyio
+async def test_widget_native_and_legacy_serialization_matches_under_global_defaults(setup):
+    import aiogram.methods as methods
+    from aiogram.client.default import DefaultBotProperties
+    from aiogram.client.session.aiohttp import AiohttpSession
+    from services.main_start_card import LegacySendStartWidget
+
+    setup.default = DefaultBotProperties(parse_mode="HTML", show_caption_above_media=True, protect_content=True)
+    await main_bot.start_command_handler(message(setup))
+    current = setup.session.await_args.args[1]
+    native = getattr(methods, "SendWidget", None)
+    assert type(current) is (native or LegacySendStartWidget)
+    legacy = LegacySendStartWidget(**current.model_dump(exclude_none=True))
+    async with AiohttpSession() as session:
+        def prepared(method):
+            return {k.get("name"): value for k, _, value in session.build_form_data(setup, method)._fields}
+        payload = prepared(current)
+        assert payload == prepared(legacy)
+        assert not {"parse_mode", "show_caption_above_media", "protect_content"}.intersection(payload)
+        assert payload["allow_queries"] == "false"
+        assert payload["chat_id"] == "100"

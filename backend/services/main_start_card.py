@@ -1,4 +1,4 @@
-"""Presentation-only BotFlow start card; Telegram Bot API 10.4 via aiogram 3.29."""
+"""Presentation-only BotFlow start card; Telegram Bot API 10.4 with native aiogram support and legacy fallback."""
 import os
 import zlib
 from pathlib import Path
@@ -21,15 +21,24 @@ RETURN_CAPTION = "BotFlow: создайте нового бота или отк�
 _ASSETS = Path(__file__).resolve().parents[1] / "assets"
 
 
-class SendStartWidget(TelegramMethod[Message]):
+class LegacySendStartWidget(TelegramMethod[Message]):
     __returning__: ClassVar = Message
     __api_method__: ClassVar[str] = "sendWidget"
     chat_id: int
     html: str
     caption: str
+    parse_mode: str | None = None
+    show_caption_above_media: bool | None = None
+    protect_content: bool | None = None
     reply_markup: InlineKeyboardMarkup
     allow_queries: bool = False
     message_thread_id: int | None = None
+
+
+try:
+    from aiogram.methods import SendWidget as SendStartWidget
+except ImportError:
+    SendStartWidget = LegacySendStartWidget
 
 
 def card(new: bool) -> tuple[str, str, str]:
@@ -62,7 +71,8 @@ async def try_start_widget(message: Message, *, main_bot_id: int, new: bool,
     if not html:
         return False
     method = SendStartWidget(chat_id=message.chat.id, html=html, caption=caption,
-                             reply_markup=keyboard,
+                             reply_markup=keyboard, allow_queries=False,
+                             parse_mode=None, show_caption_above_media=None, protect_content=None,
                              message_thread_id=message.message_thread_id if message.is_topic_message else None)
     try:
         # Use the configured aiogram session: never assemble/log URLs containing a token.
