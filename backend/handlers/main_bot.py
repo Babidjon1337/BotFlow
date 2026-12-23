@@ -10,6 +10,7 @@ from database.requests import create_user_if_not_exists, get_user_by_tg_id
 from keyboard.main_kb import main_open_button
 from services.main_get_started import send_get_started
 from services.main_start_card import card, try_start_widget
+from services.main_start_promo import send_start_promo
 from loggers import logger
 
 main_bot_router = Router()
@@ -42,6 +43,9 @@ async def start_command_handler(message: Message, command: CommandObject | None 
         logger.exception("Не удалось открыть аккаунт главного бота: %s", message.from_user.id)
         await message.answer("Не удалось открыть аккаунт. Попробуйте ещё раз через минуту.")
         return
+
+    if user is None and not payload.lower().startswith("gl_"):
+        await send_start_promo(message, main_bot_id=MAIN_BOT_TG_ID)
 
     keyboard = main_open_button(help_button=True, button_text="Открыть конструктор")
     if await try_start_widget(message, main_bot_id=MAIN_BOT_TG_ID, new=user is None, keyboard=keyboard):

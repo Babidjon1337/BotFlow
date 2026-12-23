@@ -88,6 +88,8 @@ async def test_gift_deep_link_is_not_replaced_by_welcome(monkeypatch):
 
 @pytest.fixture
 def welcome_bot(monkeypatch, tmp_path):
+    from services import main_start_promo
+    monkeypatch.setattr(main_start_promo, "_VIDEO", tmp_path / "no-promo.mp4")
     image = tmp_path / "botflow-start.jpg"
     image.write_bytes(b"fixture-only")
     monkeypatch.setattr(main_bot, "_WELCOME_IMAGE", image)
