@@ -1,4 +1,4 @@
-"""Optional introductory film for new users of the private managing bot."""
+"""Optional introductory film before each ordinary start of the private managing bot."""
 import asyncio
 import hashlib
 from pathlib import Path

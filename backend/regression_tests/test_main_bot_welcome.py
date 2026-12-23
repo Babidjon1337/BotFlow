@@ -13,6 +13,7 @@ from keyboard import main_kb
 
 @pytest.fixture(autouse=True)
 def check_classic_welcome(monkeypatch):
+    monkeypatch.setenv("BOTFLOW_PRESENTATION_MODE", "widget")
     monkeypatch.setenv("BOTFLOW_START_WIDGET", "0")
 
 

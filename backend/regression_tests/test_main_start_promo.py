@@ -44,6 +44,7 @@ def case(monkeypatch, tmp_path):
     monkeypatch.setattr(promo, "_video_cache", None)
     monkeypatch.setattr(promo, "_upload_lock", asyncio.Lock())
     monkeypatch.setattr(main_bot, "_OWNER_START_LOCKS", tuple(asyncio.Lock() for _ in range(64)))
+    monkeypatch.setenv("BOTFLOW_PRESENTATION_MODE", "widget")
     monkeypatch.setenv("BOTFLOW_START_WIDGET", "1")
     monkeypatch.setattr(main_bot, "MAIN_BOT_TG_ID", 1234567)
     monkeypatch.setattr(main_bot, "_WELCOME_IMAGE", tmp_path / "no-cover.jpg")
@@ -54,17 +55,17 @@ def case(monkeypatch, tmp_path):
 
 
 @pytest.mark.anyio
-async def test_new_gets_video_then_widget_existing_only_widget(case):
-    case.session.side_effect = [_video(case), None, _video(case), None, None]
+async def test_new_and_returning_get_video_then_widget(case):
+    case.session.side_effect = [_video(case), None, _video(case), None, _video(case), None]
     await main_bot.start_command_handler(_msg(case, 101))
     await main_bot.start_command_handler(_msg(case, 102))
     main_bot.get_user_by_tg_id.return_value = SimpleNamespace(id=1)
     await main_bot.start_command_handler(_msg(case, 101))
-    upload, widget, cached, widget2, returning = _requests(case)
+    upload, widget, cached, widget2, returning_video, returning = _requests(case)
     assert [r.__api_method__ for r in _requests(case)] == [
-        "sendVideo", "sendWidget", "sendVideo", "sendWidget", "sendWidget"]
+        "sendVideo", "sendWidget", "sendVideo", "sendWidget", "sendVideo", "sendWidget"]
     assert isinstance(upload.video, BufferedInputFile) and upload.video.data == promo._VIDEO.read_bytes()
-    assert cached.video == "promo-id"
+    assert cached.video == returning_video.video == "promo-id"
     assert upload.supports_streaming and cached.supports_streaming
     assert upload.parse_mode is None
     assert "Telegram Stars" in upload.caption and upload.caption == cached.caption
@@ -227,7 +228,7 @@ async def test_upload_lock_busy_does_not_block_welcome(case, monkeypatch, caplog
 
 
 @pytest.mark.anyio
-async def test_two_concurrent_same_owner_only_one_promo_and_creation(case):
+async def test_two_concurrent_same_owner_one_creation_and_video_for_each_start(case):
     create_entered = asyncio.Event()
     create_release = asyncio.Event()
     video_entered = asyncio.Event()
@@ -259,13 +260,16 @@ async def test_two_concurrent_same_owner_only_one_promo_and_creation(case):
     assert main_bot.get_user_by_tg_id.await_count == 1
     create_release.set()
     await asyncio.wait_for(video_entered.wait(), 1)
-    # The DB lock was released before the video transport; existing owner can
-    # immediately get the returning widget while the first upload is pending.
-    await asyncio.wait_for(two, 1)
+    # The DB lock is released before transport. The second start may wait on the
+    # bounded cold-cache lock, but cannot create the same owner or upload twice.
+    await asyncio.sleep(.01)
+    assert main_bot.get_user_by_tg_id.await_count == 2
     video_release.set()
-    await asyncio.wait_for(one, 1)
+    await asyncio.wait_for(asyncio.gather(one, two), 1)
     requests = _requests(case)
-    assert sum(r.__api_method__ == "sendVideo" for r in requests) == 1
+    videos = [r for r in requests if r.__api_method__ == "sendVideo"]
+    assert len(videos) == 2 and isinstance(videos[0].video, BufferedInputFile)
+    assert videos[1].video == "promo-id"
     assert sum(r.__api_method__ == "sendWidget" for r in requests) == 2
     main_bot.create_user_if_not_exists.assert_awaited_once_with(101)
 
@@ -283,3 +287,38 @@ async def test_busy_owner_lock_bounded_and_no_identifier_logged(case, monkeypatc
     assert [r.__api_method__ for r in _requests(case)] == ["sendMessage"]
     assert "reason=TIMEOUT" in caplog.text and str(uid) not in caplog.text
     main_bot.get_user_by_tg_id.assert_not_awaited()
+
+
+@pytest.mark.anyio
+async def test_returning_owner_first_start_after_restart_uploads_video(case):
+    main_bot.get_user_by_tg_id.return_value = SimpleNamespace(id=1)
+    case.session.side_effect = [_video(case, "restart-id"), None]
+    await main_bot.start_command_handler(_msg(case))
+    first, second = _requests(case)
+    assert [first.__api_method__, second.__api_method__] == ["sendVideo", "sendWidget"]
+    assert isinstance(first.video, BufferedInputFile) and first.video.data == promo._VIDEO.read_bytes()
+    assert "Ваш рабочий кабинет" in second.html
+    main_bot.create_user_if_not_exists.assert_not_awaited()
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("old", [False, True])
+async def test_widget_disabled_video_first_then_welcome(case, monkeypatch, old):
+    if old:
+        main_bot.get_user_by_tg_id.return_value = SimpleNamespace(id=1)
+    monkeypatch.setenv("BOTFLOW_START_WIDGET", "0")
+    case.session.side_effect = [_video(case), None]
+    await main_bot.start_command_handler(_msg(case))
+    first, second = _requests(case)
+    assert [first.__api_method__, second.__api_method__] == ["sendVideo", "sendMessage"]
+    assert second.reply_markup.inline_keyboard[0][0].web_app
+    assert ("Ваш рабочий кабинет" if old else "Бот для продаж") in second.text
+
+
+@pytest.mark.anyio
+async def test_existing_owner_video_uncertain_never_resends_and_card_still_sent(case):
+    main_bot.get_user_by_tg_id.return_value = SimpleNamespace(id=1)
+    case.session.side_effect = [TimeoutError("fixture"), None]
+    await main_bot.start_command_handler(_msg(case))
+    assert [r.__api_method__ for r in _requests(case)] == ["sendVideo", "sendWidget"]
+    assert promo._video_cache is None

@@ -22,6 +22,7 @@ def _msg(bot, with_photo=False, kind="private"):
 
 @pytest.fixture
 def case(monkeypatch, tmp_path):
+    monkeypatch.setenv("BOTFLOW_PRESENTATION_MODE", "widget")
     monkeypatch.setenv("BOTFLOW_HELP_WIDGET", "0")
     p = tmp_path / "guide.jpg"
     p.write_bytes(b"test photos are sent only to a fake transport")

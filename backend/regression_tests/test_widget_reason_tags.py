@@ -25,6 +25,7 @@ async def test_widget_safe_diagnostics(card, case, monkeypatch, tmp_path, caplog
     }, context={"bot": bot})
     monkeypatch.setattr(main_kb, "WEBAPP_URL", "https://example.test/constructor")
     disabled = case in ("flag", "other_bot", "group")
+    monkeypatch.setenv("BOTFLOW_PRESENTATION_MODE", "widget")
     monkeypatch.setenv("BOTFLOW_START_WIDGET", marker if disabled else "1")
     monkeypatch.setenv("BOTFLOW_HELP_WIDGET", marker if disabled else "1")
     monkeypatch.setattr(main_get_started, "_photo_cache", None)

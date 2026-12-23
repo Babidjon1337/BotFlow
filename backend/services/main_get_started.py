@@ -10,6 +10,7 @@ from aiogram.types import BufferedInputFile, InlineKeyboardMarkup, Message
 from keyboard.main_kb import main_open_button
 from loggers import logger
 from services.main_start_card import SendStartWidget
+from services.main_rich_card import presentation_mode, try_rich_card
 
 _IMAGE = Path(__file__).resolve().parents[1] / "assets" / "botflow-get-started.jpg"
 # Never persist or share this id with a client bot; a new release starts with an empty cache.
@@ -75,7 +76,10 @@ async def send_get_started(message: Message, *, main_bot_id: int) -> None:
         return
 
     keyboard = main_open_button(button_text="Открыть конструктор")
-    if await _try_help_widget(message, keyboard):
+    mode = presentation_mode()
+    if mode == "rich" and await try_rich_card(message, main_bot_id=main_bot_id, kind="help", keyboard=keyboard):
+        return
+    if mode == "widget" and await _try_help_widget(message, keyboard):
         return
     options = dict(parse_mode="HTML", reply_markup=keyboard)
     cached = _photo_cache

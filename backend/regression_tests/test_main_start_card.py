@@ -18,6 +18,7 @@ from services.main_start_card import SendStartWidget, card, try_start_widget
 def setup(monkeypatch, tmp_path):
     from services import main_start_promo
     monkeypatch.setattr(main_start_promo, "_VIDEO", tmp_path / "no-promo.mp4")
+    monkeypatch.setenv("BOTFLOW_PRESENTATION_MODE", "widget")
     monkeypatch.setenv("BOTFLOW_START_WIDGET", "1")
     monkeypatch.setattr(main_bot, "MAIN_BOT_TG_ID", 1234567)
     monkeypatch.setattr(main_bot, "_WELCOME_IMAGE", tmp_path / "absent.jpg")

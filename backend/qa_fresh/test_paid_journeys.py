@@ -1,3 +1,5 @@
+import asyncio
+import hashlib
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 import json
@@ -8,18 +10,19 @@ from uuid import uuid4
 import httpx
 import pytest
 from aiogram import Bot
+from aiogram.exceptions import TelegramBadRequest
 from aiogram.methods import (
     AnswerCallbackQuery, ApproveChatJoinRequest, BanChatMember, EditMessageText, GetChatMember,
-    RevokeChatInviteLink, SendMessage, SendPhoto,
+    RevokeChatInviteLink, SendMessage, SendPhoto, SendVideo, SendRichMessage,
 )
-from aiogram.types import FSInputFile
+from aiogram.types import FSInputFile, BufferedInputFile, Message
 from sqlalchemy import select
 
 import main
 from config import MAIN_BOT_TOKEN, SECRET_KEY
-from database.models import BotConfig, ChatAccessGrant, ClientPayment, Lead, PaymentAttempt, Subscription
+from database.models import BotConfig, ChatAccessGrant, ClientPayment, Lead, PaymentAttempt, Subscription, User
 from handlers import main_bot, user_bot
-from services import chat_access, payment_fulfillment, recurring_charge
+from services import chat_access, payment_fulfillment, recurring_charge, main_start_promo
 from services.security import crypto
 from test_dashboard_journeys import draft, want, OWNER
 from conftest import headers
@@ -47,6 +50,17 @@ async def messages(qa, monkeypatch):
     outbound = []
     async def transport(bot, method, **_kw):
         outbound.append((bot.id, method))
+        if isinstance(method, SendVideo):
+            return Message.model_validate({
+                "message_id": 321, "date": 1700000000,
+                "chat": {"id": method.chat_id, "type": "private"},
+                "video": {"file_id": "offline-video-ref", "file_unique_id": "fixture",
+                          "width": 1920, "height": 1080, "duration": 19},
+            }, context={"bot": bot})
+        if isinstance(method, SendRichMessage):
+            if transport.rich_reject:
+                raise TelegramBadRequest(method=method, message="offline rejection")
+            return True
         if isinstance(method, SendPhoto):
             if isinstance(method.photo, FSInputFile):
                 raw = b"".join([chunk async for chunk in method.photo.read(bot)])
@@ -61,6 +75,7 @@ async def messages(qa, monkeypatch):
             return True
         raise AssertionError(f"unhandled offline method {type(method).__name__}")
     transport.close = AsyncMock()
+    transport.rich_reject = False
     monkeypatch.setattr(main.app.state,"session",transport,raising=False)
     monkeypatch.setattr(main.app.state,"main_bot",Bot(token=MAIN_BOT_TOKEN,session=transport),raising=False)
     if main_bot.main_bot_router not in main.dp.sub_routers:
@@ -68,6 +83,9 @@ async def messages(qa, monkeypatch):
     if user_bot.user_bot_router not in main.dp.sub_routers:
         main.dp.include_router(user_bot.user_bot_router)
     monkeypatch.setattr(main_bot,"_welcome_file_id",None,raising=False)
+    monkeypatch.setattr(main_start_promo,"_video_cache",None)
+    monkeypatch.setattr(main_start_promo,"_upload_lock",asyncio.Lock())
+    monkeypatch.setattr(main_bot,"_OWNER_START_LOCKS",tuple(asyncio.Lock() for _ in range(64)))
     return outbound
 
 
@@ -110,15 +128,39 @@ async def paid(qa,pid):
     return await qa.api.post(PAID_PATH,json={"event":"payment.succeeded","object":{"id":pid}})
 
 
-async def test_main_welcome_uses_bundled_photo_once_per_new_owner(qa,messages):
+@pytest.mark.parametrize("rich_rejected", [False, True])
+async def test_signed_main_start_video_first_for_new_and_existing_owners(qa,messages,monkeypatch,rich_rejected):
+    monkeypatch.delenv("BOTFLOW_PRESENTATION_MODE", raising=False)
+    monkeypatch.setenv("BOTFLOW_START_WIDGET", "0")
+    main.app.state.session.rich_reject = rich_rejected
     want(await qa.api.post("/webhook/main",json=update(91000,1,text="/start")),403)
+    assert messages == []
     for n, user in enumerate((91000,91000,91001),2):
         want(await qa.api.post("/webhook/main",headers=HOOK_HEADERS,json=update(user,n,text="/start")))
-    first, repeat, other = (m for _,m in messages)
-    assert isinstance(first,SendPhoto) and isinstance(first.photo,FSInputFile)
-    assert isinstance(repeat,SendMessage) and "своих ботов" in repeat.text
-    assert isinstance(other,SendPhoto) and other.photo=="offline-image-ref"
-    assert first.reply_markup.inline_keyboard[0][0].web_app
+    calls = [method for _,method in messages]
+    names = [method.__api_method__ for method in calls]
+    if rich_rejected:
+        assert names == ["sendVideo","sendRichMessage","sendPhoto","sendVideo","sendRichMessage","sendMessage",
+                         "sendVideo","sendRichMessage","sendPhoto"]
+        assert isinstance(calls[2].photo, FSInputFile)
+        assert calls[8].photo == "offline-image-ref"
+        assert "Ваш рабочий кабинет" in calls[5].text
+        cards = [calls[1],calls[4],calls[7]]
+        visible = [calls[2],calls[5],calls[8]]
+        assert all(w.reply_markup == f.reply_markup for w,f in zip(cards,visible))
+    else:
+        assert names == ["sendVideo","sendRichMessage"]*3
+        cards = calls[1::2]
+    videos = [method for method in calls if isinstance(method, SendVideo)]
+    assert isinstance(videos[0].video, BufferedInputFile)
+    assert hashlib.sha256(videos[0].video.data).hexdigest()=="61e6a206179ed35afb0705009b0c90567caf7c05b923a896a7d7eeebe8284bed"
+    assert videos[1].video==videos[2].video=="offline-video-ref"
+    assert [v.chat_id for v in videos]==[91000,91000,91001]
+    assert "Добро пожаловать в BotFlow" in cards[0].rich_message.html and "С возвращением!" in cards[1].rich_message.html and "Добро пожаловать в BotFlow" in cards[2].rich_message.html
+    assert all(w.reply_markup.inline_keyboard[0][0].web_app for w in cards)
+    async with qa.db() as session:
+        owners=(await session.scalars(select(User.telegram_id).where(User.telegram_id.in_([91000,91001])))).all()
+    assert sorted(owners)==[91000,91001]
 
 
 async def test_provider_recheck_payment_duplicate_and_ownership(qa,shop,monkeypatch):
