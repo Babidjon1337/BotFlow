@@ -1,17 +1,20 @@
 from pathlib import Path
 
 from aiogram import F, Router
-from aiogram.exceptions import TelegramAPIError, TelegramBadRequest
+from aiogram.exceptions import TelegramBadRequest
 from aiogram.filters import CommandObject, CommandStart
-from aiogram.types import CallbackQuery, FSInputFile, Message
+from aiogram.types import CallbackQuery, FSInputFile, InlineKeyboardMarkup, Message
 
 from config import MAIN_BOT_TG_ID
 from database.requests import create_user_if_not_exists, get_user_by_tg_id
 from keyboard.main_kb import main_open_button
+from services.main_get_started import send_get_started
+from services.main_start_card import card, try_start_widget
 from loggers import logger
 
 main_bot_router = Router()
 main_bot_router.message.filter(F.bot.id == MAIN_BOT_TG_ID)
+main_bot_router.callback_query.filter(F.bot.id == MAIN_BOT_TG_ID)
 
 
 @main_bot_router.message(CommandStart())
@@ -40,35 +43,26 @@ async def start_command_handler(message: Message, command: CommandObject | None 
         await message.answer("Не удалось открыть аккаунт. Попробуйте ещё раз через минуту.")
         return
 
-    if user is not None:
-        await message.answer(
-            "Откройте своих ботов или продолжите настройку черновика.",
-            reply_markup=main_open_button(help_button=True),
-        )
+    keyboard = main_open_button(help_button=True, button_text="Открыть конструктор")
+    if await try_start_widget(message, main_bot_id=MAIN_BOT_TG_ID, new=user is None, keyboard=keyboard):
         return
-
-    await _welcome_new_owner(message)
+    if user is not None:
+        await message.answer(card(False)[2], parse_mode="HTML", reply_markup=keyboard)
+        return
+    await _welcome_new_owner(message, keyboard)
 
 
 _WELCOME_IMAGE = Path(__file__).resolve().parents[1] / "assets" / "botflow-start.jpg"
-_WELCOME_TEXT = (
-    "<b>Добро пожаловать в BotFlow</b>\n\n"
-    "Соберите бота для Telegram или MAX. Покажите товары или услуги и выберите способ "
-    "приёма заказов: через менеджера или с онлайн-оплатой.\n\n"
-    "1. Выберите мессенджер, создайте черновик и подключите бота.\n"
-    "2. Настройте сообщения, кнопки и тарифы.\n"
-    "3. Проверьте сценарий и запустите бота.\n\n"
-    "Для другого мессенджера понадобится отдельный бот."
-)
+_WELCOME_TEXT = card(True)[2]
 # Telegram file IDs are bot-specific. Keep only the main bot's ID, in memory
 # for this process/release, so a replacement asset can never reuse an old ID.
 _welcome_file_id: str | None = None
 
 
-async def _welcome_new_owner(message: Message) -> None:
+async def _welcome_new_owner(message: Message, keyboard: InlineKeyboardMarkup) -> None:
     global _welcome_file_id
 
-    options = dict(parse_mode="HTML", reply_markup=main_open_button())
+    options = dict(parse_mode="HTML", reply_markup=keyboard)
     if message.bot and message.bot.id == MAIN_BOT_TG_ID and _WELCOME_IMAGE.is_file():
         try:
             cached = _welcome_file_id
@@ -86,8 +80,12 @@ async def _welcome_new_owner(message: Message) -> None:
             if sent.photo:
                 _welcome_file_id = sent.photo[-1].file_id
             return
-        except (TelegramAPIError, OSError) as exc:
-            logger.warning("Не удалось отправить обложку BotFlow: %s", type(exc).__name__)
+        except TelegramBadRequest:
+            # The photo was explicitly rejected: one text fallback is safe.
+            pass
+        except Exception as exc:
+            logger.warning("Обложка BotFlow: без повторной отправки (%s)", type(exc).__name__)
+            return
 
     await message.answer(_WELCOME_TEXT, **options)
 
@@ -96,14 +94,8 @@ async def _welcome_new_owner(message: Message) -> None:
 async def main_video_learning_handler(callback_query: CallbackQuery):
     # Keep the old callback working for already delivered welcome messages.
     await callback_query.answer()
-    await callback_query.message.answer(
-        "<b>Как начать</b>\n\n"
-        "1. Создайте черновик и подключите бота Telegram или MAX.\n"
-        "2. Настройте сценарий: сообщения, кнопки и тарифы.\n"
-        "3. Проверьте готовность и запустите бота.",
-        parse_mode="HTML",
-        reply_markup=main_open_button(),
-    )
+    if isinstance(callback_query.message, Message):
+        await send_get_started(callback_query.message, main_bot_id=MAIN_BOT_TG_ID)
 
 
 @main_bot_router.callback_query(F.data == "main_create_bot")

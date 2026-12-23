@@ -11,6 +11,11 @@ from handlers import main_bot
 from keyboard import main_kb
 
 
+@pytest.fixture(autouse=True)
+def check_classic_welcome(monkeypatch):
+    monkeypatch.setenv("BOTFLOW_START_WIDGET", "0")
+
+
 @pytest.mark.anyio
 async def test_first_and_returning_start_offer_direct_botflow_and_truthful_help(monkeypatch, tmp_path):
     monkeypatch.setattr(main_bot, "_WELCOME_IMAGE", tmp_path / "missing.jpg")
@@ -26,12 +31,10 @@ async def test_first_and_returning_start_offer_direct_botflow_and_truthful_help(
     await main_bot.start_command_handler(message)
     first = message.answer.await_args
     texts = [button.text for row in first.kwargs["reply_markup"].inline_keyboard for button in row]
-    assert texts == ["Открыть BotFlow"]
+    assert texts == ["Открыть конструктор", "Как начать"]
     assert "Telegram или MAX" in first.args[0]
-    assert "через менеджера или с онлайн-оплатой" in first.args[0]
-    assert "1. Выберите мессенджер" in first.args[0]
-    assert "2. Настройте" in first.args[0]
-    assert "3. Проверьте" in first.args[0]
+    assert "настройте приём оплаты" in first.args[0]
+    assert "Бот для продаж" in first.args[0]
     assert "черновик" in first.args[0]
     assert "видео" not in first.args[0]
     assert first.kwargs["reply_markup"].inline_keyboard[0][0].web_app.url.startswith("https://")
@@ -39,27 +42,30 @@ async def test_first_and_returning_start_offer_direct_botflow_and_truthful_help(
 
     await main_bot.start_command_handler(message)
     returning = message.answer.await_args
-    assert "Откройте своих ботов" in returning.args[0]
-    assert len(returning.args[0]) < len(first.args[0])
+    assert "Ваш рабочий кабинет" in returning.args[0]
+    assert "Создайте нового бота" in returning.args[0]
     assert [b.text for row in returning.kwargs["reply_markup"].inline_keyboard for b in row] == [
-        "Открыть BotFlow", "Как начать",
+        "Открыть конструктор", "Как начать",
     ]
     create.assert_awaited_once()
 
 
 @pytest.mark.anyio
-async def test_existing_help_callback_offers_real_setup_without_video_promise(monkeypatch):
+async def test_existing_help_callback_offers_real_setup_without_video_promise(monkeypatch, tmp_path):
+    from services import main_get_started
+    monkeypatch.setattr(main_get_started, "_IMAGE", tmp_path / "unavailable.jpg")
+    monkeypatch.setenv("BOTFLOW_HELP_WIDGET", "0")
     monkeypatch.setattr(main_kb, "WEBAPP_URL", "https://example.test/botflow")
-    message = SimpleNamespace(answer=AsyncMock(), delete_reply_markup=AsyncMock())
-    callback = SimpleNamespace(message=message, answer=AsyncMock())
-
+    bot = Bot(token=f"{main_bot.MAIN_BOT_TG_ID}:offline", session=AsyncMock())
+    callback = SimpleNamespace(message=_start(bot, 42), answer=AsyncMock())
     await main_bot.main_video_learning_handler(callback)
-
-    text = message.answer.await_args.args[0]
-    assert "Telegram или MAX" in text
-    assert "сценарий" in text
-    assert "видео" not in text
-    assert message.answer.await_args.kwargs["reply_markup"].inline_keyboard[0][0].web_app
+    callback.answer.assert_awaited_once()
+    bot.session.assert_awaited_once()
+    method = bot.session.await_args.args[1]
+    assert method.__api_method__ == "sendMessage"
+    assert "Telegram или MAX" in method.text and "сценарий" in method.text
+    assert "видео" not in method.text
+    assert method.reply_markup.inline_keyboard[0][0].web_app.url == "https://example.test/botflow"
 
 
 @pytest.mark.anyio
@@ -117,8 +123,8 @@ async def test_first_owner_photo_upload_cached_across_owners_not_shown_on_repeat
     assert isinstance(cached, SendPhoto) and cached.photo == "large"
     assert 0 < len(upload.caption) <= 1024 and upload.caption == cached.caption
     assert upload.reply_markup == cached.reply_markup
-    assert upload.reply_markup.inline_keyboard[0][0].text == "Открыть BotFlow"
-    assert isinstance(repeat, SendMessage) and "Откройте своих ботов" in repeat.text
+    assert upload.reply_markup.inline_keyboard[0][0].text == "Открыть конструктор"
+    assert isinstance(repeat, SendMessage) and "Ваш рабочий кабинет" in repeat.text
     assert main_bot.create_user_if_not_exists.await_count == 2
 
 
@@ -138,7 +144,6 @@ async def test_rejected_cached_image_is_reuploaded_once(welcome_bot, monkeypatch
 
 @pytest.mark.anyio
 @pytest.mark.parametrize("failure", [
-    OSError("missing file"),
     TelegramBadRequest(method=SendPhoto(chat_id=1, photo="x"), message="invalid photo"),
 ])
 async def test_failed_image_falls_back_to_same_welcome_and_button(welcome_bot, failure):
