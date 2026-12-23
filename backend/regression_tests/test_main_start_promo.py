@@ -1,5 +1,7 @@
 """Offline video transport tests using real aiogram methods."""
+import asyncio
 import hashlib
+import logging
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -40,6 +42,8 @@ def case(monkeypatch, tmp_path):
     p.write_bytes(b"fixture video")
     monkeypatch.setattr(promo, "_VIDEO", p)
     monkeypatch.setattr(promo, "_video_cache", None)
+    monkeypatch.setattr(promo, "_upload_lock", asyncio.Lock())
+    monkeypatch.setattr(main_bot, "_OWNER_START_LOCKS", tuple(asyncio.Lock() for _ in range(64)))
     monkeypatch.setenv("BOTFLOW_START_WIDGET", "1")
     monkeypatch.setattr(main_bot, "MAIN_BOT_TG_ID", 1234567)
     monkeypatch.setattr(main_bot, "_WELCOME_IMAGE", tmp_path / "no-cover.jpg")
@@ -177,3 +181,90 @@ async def test_no_video_id_in_response_is_never_cached(case):
     await main_bot.start_command_handler(_msg(case))
     assert promo._video_cache is None
     assert [r.__api_method__ for r in _requests(case)] == ["sendVideo", "sendWidget"]
+
+
+@pytest.mark.anyio
+async def test_concurrent_cold_cache_one_upload_and_unlocked_cached_send(case):
+    entered = asyncio.Event()
+    release = asyncio.Event()
+
+    async def transport(bot, request, **kwargs):
+        if request.__api_method__ == "sendVideo":
+            if isinstance(request.video, BufferedInputFile):
+                assert promo._upload_lock.locked()
+                entered.set()
+                await release.wait()
+            else:
+                assert not promo._upload_lock.locked()
+                assert request.video == "shared"
+            return _video(bot, "shared")
+        return None
+
+    case.session.side_effect = transport
+    one = asyncio.create_task(main_bot.start_command_handler(_msg(case, 101)))
+    await asyncio.wait_for(entered.wait(), 1)
+    two = asyncio.create_task(main_bot.start_command_handler(_msg(case, 102)))
+    await asyncio.sleep(.01)
+    release.set()
+    await asyncio.wait_for(asyncio.gather(one, two), 1)
+    videos = [r for r in _requests(case) if isinstance(r, SendVideo)]
+    assert len(videos) == 2 and isinstance(videos[0].video, BufferedInputFile)
+    assert videos[1].video == "shared"
+    assert sum(r.__api_method__ == "sendWidget" for r in _requests(case)) == 2
+
+
+@pytest.mark.anyio
+async def test_upload_lock_busy_does_not_block_welcome(case, monkeypatch, caplog):
+    caplog.set_level(logging.INFO, logger="loggers")
+    monkeypatch.setattr(promo, "_UPLOAD_WAIT_SECONDS", .01)
+    await promo._upload_lock.acquire()
+    try:
+        await asyncio.wait_for(main_bot.start_command_handler(_msg(case)), 1)
+    finally:
+        promo._upload_lock.release()
+    assert [r.__api_method__ for r in _requests(case)] == ["sendWidget"]
+    assert "reason=UPLOAD_BUSY" in caplog.text
+
+
+@pytest.mark.anyio
+async def test_two_concurrent_same_owner_only_one_promo_and_creation(case):
+    create_entered = asyncio.Event()
+    create_release = asyncio.Event()
+    video_entered = asyncio.Event()
+    video_release = asyncio.Event()
+    owners = set()
+
+    async def lookup(uid):
+        return SimpleNamespace(id=uid) if uid in owners else None
+
+    async def create(uid):
+        create_entered.set()
+        await create_release.wait()
+        owners.add(uid)
+
+    async def transport(bot, request, **kwargs):
+        if request.__api_method__ == "sendVideo":
+            video_entered.set()
+            await video_release.wait()
+            return _video(bot)
+        return None
+
+    main_bot.get_user_by_tg_id.side_effect = lookup
+    main_bot.create_user_if_not_exists.side_effect = create
+    case.session.side_effect = transport
+    one = asyncio.create_task(main_bot.start_command_handler(_msg(case, 101)))
+    await asyncio.wait_for(create_entered.wait(), 1)
+    two = asyncio.create_task(main_bot.start_command_handler(_msg(case, 101)))
+    await asyncio.sleep(.01)
+    assert main_bot.get_user_by_tg_id.await_count == 1
+    create_release.set()
+    await asyncio.wait_for(video_entered.wait(), 1)
+    # The DB lock was released before the video transport; existing owner can
+    # immediately get the returning widget while the first upload is pending.
+    await asyncio.wait_for(two, 1)
+    video_release.set()
+    await asyncio.wait_for(one, 1)
+    requests = _requests(case)
+    assert sum(r.__api_method__ == "sendVideo" for r in requests) == 1
+    assert sum(r.__api_method__ == "sendWidget" for r in requests) == 2
+    main_bot.create_user_if_not_exists.assert_awaited_once_with(101)

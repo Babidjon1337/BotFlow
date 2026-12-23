@@ -1,3 +1,4 @@
+import asyncio
 from pathlib import Path
 
 from aiogram import F, Router
@@ -16,6 +17,18 @@ from loggers import logger
 main_bot_router = Router()
 main_bot_router.message.filter(F.bot.id == MAIN_BOT_TG_ID)
 main_bot_router.callback_query.filter(F.bot.id == MAIN_BOT_TG_ID)
+
+# Bound the lock table and scope the critical section to DB reads/writes. The
+# managing bot runs in one event loop/worker; this is not a distributed lock.
+_OWNER_START_LOCKS = tuple(asyncio.Lock() for _ in range(64))
+_OWNER_START_WAIT_SECONDS = 10.0
+
+
+async def _open_owner(uid: int):
+    user = await get_user_by_tg_id(uid)
+    if user is None:
+        await create_user_if_not_exists(uid)
+    return user
 
 
 @main_bot_router.message(CommandStart())
@@ -36,9 +49,18 @@ async def start_command_handler(message: Message, command: CommandObject | None 
 
     # Customer-configured greetings are handled by the individual client bots.
     try:
-        user = await get_user_by_tg_id(message.from_user.id)
-        if user is None:
-            await create_user_if_not_exists(message.from_user.id)
+        uid = message.from_user.id
+        is_main_private = (message.bot and message.bot.id == MAIN_BOT_TG_ID
+                           and getattr(getattr(message, "chat", None), "type", None) == "private")
+        if is_main_private and not payload.lower().startswith("gl_"):
+            lock = _OWNER_START_LOCKS[uid % len(_OWNER_START_LOCKS)]
+            await asyncio.wait_for(lock.acquire(), timeout=_OWNER_START_WAIT_SECONDS)
+            try:
+                user = await _open_owner(uid)
+            finally:
+                lock.release()
+        else:
+            user = await _open_owner(uid)
     except Exception:
         logger.exception("Не удалось открыть аккаунт главного бота: %s", message.from_user.id)
         await message.answer("Не удалось открыть аккаунт. Попробуйте ещё раз через минуту.")
